@@ -290,3 +290,76 @@ def test_policy_switch(monkeypatch):
     planner.make_plan(0, 1, {}, {}, [], {})
     assert calls == ["s", "i", "i"]
     assert "PLANNER_POLICY" not in os.environ
+
+
+# --- the improved policy ---------------------------------------------------------------------
+
+def test_improved_targets_the_release_that_closes_most_weight():
+    # The starting policy closes only A1 (oldest outside A1's range); 1.3.0 closes A1, A2, A3.
+    deployments = {"d1": dep(a="1.0.0")}
+    advisories = {"A1": adv("a", [(None, "1.1.0")], severity=60),
+                  "A2": adv("a", [(None, "1.2.0")], severity=50),
+                  "A3": adv("a", [(None, "1.3.0")], severity=40)}
+    exposures = [exp("d1", a, "a") for a in ("A1", "A2", "A3")]
+    releases = rels(a=["1.0.0", "1.1.0", "1.2.0", "1.3.0"])
+    assert planner.starting_policy(0, 1, deployments, advisories, exposures, releases) == \
+        [("d1", "a", v("1.1.0"))]
+    assert planner.improved_policy(0, 1, deployments, advisories, exposures, releases) == \
+        [("d1", "a", v("1.3.0"))]
+
+
+def test_improved_avoids_a_target_that_opens_a_worse_exposure():
+    # 2.0.0 closes A but lies inside B (severity 100); 1.5.0 closes A and opens nothing.
+    deployments = {"d1": dep(a="1.0.0")}
+    advisories = {"A": adv("a", [(None, "1.5.0")], severity=50),
+                  "B": adv("a", [("2.0.0", None)], severity=100)}
+    releases = rels(a=["1.0.0", "1.5.0", "2.0.0"])
+    assert planner.improved_policy(0, 1, deployments, advisories, [exp("d1", "A", "a")],
+                                   releases) == [("d1", "a", v("1.5.0"))]
+
+
+def test_improved_prefers_the_newest_of_equally_good_targets():
+    deployments = {"d1": dep(a="1.0.0")}
+    advisories = {"A": adv("a", [(None, "1.1.0")])}
+    releases = rels(a=["1.0.0", "1.1.0", "1.2.0", "1.4.0"])
+    assert planner.improved_policy(0, 1, deployments, advisories, [exp("d1", "A", "a")],
+                                   releases) == [("d1", "a", v("1.4.0"))]
+
+
+def test_improved_ranks_pairs_by_total_weight_removed():
+    # d1/a carries two medium exposures (2 * 3 * 50 = 300); d2/a one larger (5 * 50 = 250).
+    deployments = {"d1": dep(criticality=3, a="1.0.0"), "d2": dep(criticality=5, a="1.0.0")}
+    advisories = {"A": adv("a", [(None, "2.0.0")], severity=50),
+                  "B": adv("a", [(None, "2.0.0")], severity=50)}
+    exposures = [exp("d1", "A", "a"), exp("d1", "B", "a"), exp("d2", "A", "a")]
+    releases = rels(a=["1.0.0", "2.0.0"])
+    assert planner.improved_policy(0, 1, deployments, advisories, exposures, releases) == \
+        [("d1", "a", v("2.0.0"))]
+
+
+def test_improved_credits_an_imminent_fix_by():
+    # Same weight today; d2's exposure turns overdue tomorrow, d1's in 60 days.
+    deployments = {"d1": dep(a="1.0.0"), "d2": dep(a="1.0.0")}
+    advisories = {"A": adv("a", [(None, "2.0.0")], severity=50)}
+    exposures = [exp("d1", "A", "a", fix_by=70), exp("d2", "A", "a", fix_by=10)]
+    releases = rels(a=["1.0.0", "2.0.0"])
+    assert planner.improved_policy(10, 1, deployments, advisories, exposures, releases) == \
+        [("d2", "a", v("2.0.0"))]
+
+
+def test_improved_still_fills_with_a_negative_value_pair():
+    # The only closer of A opens a worse B; with a slot free, rule 4 still requires it.
+    deployments = {"d1": dep(a="1.0.0")}
+    advisories = {"A": adv("a", [(None, "2.0.0")], severity=10),
+                  "B": adv("a", [("2.0.0", None)], severity=100)}
+    releases = rels(a=["1.0.0", "2.0.0"])
+    plan = planner.improved_policy(0, 3, deployments, advisories, [exp("d1", "A", "a")],
+                                   releases)
+    assert plan == [("d1", "a", v("2.0.0"))]
+    check_rules(0, 3, deployments, advisories, [exp("d1", "A", "a")], releases, plan)
+
+
+def test_credit_counts_overdue_days_in_the_horizon():
+    # severity 10, not exploited, horizon 7 from day 10, fix_by 12: days 13..16 overdue.
+    assert planner.credit(10, 0, None, 12, 10, 7) == 10 * 1000 * (1 + 2 + 5 * 4)
+    assert planner.credit(10, 0, 3, 5, 10, 1) == 10 * 1000 * 10 * 5
