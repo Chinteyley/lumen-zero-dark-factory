@@ -104,11 +104,11 @@ def test_full_volume_latency():
     ops = client(h.OPS)
     try:
         for day in range(1, DAYS):
-            for p, v in later[:2]:
+            for p, v in later[:6]:
                 assert post(h.FEED, "release", "/releases",
                             {"package": p, "version": v, "day": day}).status_code == 201
                 m.release(p, v, day)
-            later = later[2:]
+            later = later[6:]
             if day % 9 == 0:
                 aid = advs[rng.randrange(len(advs))][0]
                 if m.advisories[aid]["exploited_day"] is None:
@@ -144,6 +144,7 @@ def test_full_volume_latency():
                 r = t.call("export", httpx.get, f"{h.BASE_URL}/_test/export",
                            timeout=h.LONG_TIMEOUT)
                 assert r.status_code == 200
+        assert not later, f"{len(later)} releases never sent: the run is below full volume"
         doc = r.json()
         imp = t.call("import", httpx.post, f"{h.BASE_URL}/_test/import", json=doc,
                      timeout=h.LONG_TIMEOUT)
