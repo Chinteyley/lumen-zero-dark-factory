@@ -183,3 +183,9 @@ Dense-state latency (L027 at the L026 limits): `test_dense_plan.py` (opt in with
 | 9 continuity across two ranges | L133 (D4) | test_continuity_across_two_ranges_of_one_advisory |
 | 10 close + reopen same day is new | L131, L132 (D8) | test_close_and_reopen_same_day_is_new_exposure |
 | 11 publication-opened exposure keeps its day | L109, L133 | test_publication_opened_exposure_keeps_day_across_rescan |
+
+Planner seam after S1-CORE-PERF (cached views): `test_transfer_model.py::test_randomized_with_import_midway`
+(3 seeds) and `::test_randomized_with_restart_midway` (2 seeds, restart) keep checking every plan
+against rules 3-4 after an import / SIGKILL restart at day 15. White-box review tool
+`tools/planner_inputs_check.py <stage-1>` checks cached views == fresh build, no input mutation,
+order independence and recorded plan == fresh plan in process.

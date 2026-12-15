@@ -197,6 +197,23 @@ def rand_range(rng):
 
 @pytest.mark.parametrize("seed", [1, 2, 3, 4, 5])
 def test_randomized_against_model(seed):                              # L002, L003–L009, L139..
+    play(seed)
+
+
+@pytest.mark.parametrize("seed", [6, 7, 8])
+def test_randomized_with_import_midway(seed):                         # L183, L003–L008
+    """Export at day 15, reset to another fleet, import, and keep going: every later plan
+    must still follow rules 3-4 against the model (stale planner views would break them)."""
+    play(seed, interrupt="import")
+
+
+@pytest.mark.restart
+@pytest.mark.parametrize("seed", [9, 10])
+def test_randomized_with_restart_midway(seed, needs_restart):         # L029, L003–L008
+    play(seed, interrupt="restart")
+
+
+def play(seed, interrupt=None):
     rng = random.Random(seed)
     body = random_world(rng)
     w = h.World(body)
@@ -273,5 +290,11 @@ def test_randomized_against_model(seed):                              # L002, L0
                     assert w.exposures(c) == m.exposures(team=t)
                 for dep in m.deps:
                     assert w.deployment(dep) == m.deployment(dep)
+            if day == 15 and interrupt == "import":
+                doc = export()
+                ok(h.reset(h.STANDARD), 204)
+                assert import_(doc).status_code == 204
+            elif day == 15 and interrupt == "restart":
+                h.restart_service()
     finally:
         w.close()
