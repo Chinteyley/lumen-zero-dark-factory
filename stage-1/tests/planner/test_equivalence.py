@@ -17,6 +17,7 @@ sys.path.insert(0, str(HERE))
 
 import reference_planner as reference  # noqa: E402  pylint: disable=wrong-import-position
 import stress_planner  # noqa: E402  pylint: disable=wrong-import-position
+from test_planner import check_rules  # noqa: E402  pylint: disable=wrong-import-position
 from app import planner  # noqa: E402  pylint: disable=wrong-import-position
 
 
@@ -78,6 +79,20 @@ def test_identical_plans_to_the_reference_on_random_states(seed):
                 reference.improved_policy(day, slots, *state), (day, slots)
             assert planner.starting_policy(day, slots, *state) == \
                 reference.starting_policy(day, slots, *state), (day, slots)
+
+
+@pytest.mark.parametrize("seed", range(300))
+@pytest.mark.parametrize("policy", ["starting", "improved"])
+def test_rules_3_and_4_hold_on_random_states(seed, policy):
+    """Property: on random states both policies keep rules 3 and 4 (one upgrade per
+    deployment+package, window days only, released newer versions only, at most `slots`, and
+    the fill to `slots` while any closing upgrade remains)."""
+    rng = random.Random(10_000 + seed)
+    state = random_state(rng)
+    fn = planner.starting_policy if policy == "starting" else planner.improved_policy
+    for day in (rng.randrange(60), rng.randrange(60)):
+        for slots in (1, 2, 5, 1000):
+            check_rules(day, slots, *state, fn(day, slots, *state))
 
 
 def test_oldest_outside_matches_a_walk():
