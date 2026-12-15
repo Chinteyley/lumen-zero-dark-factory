@@ -46,7 +46,29 @@ At the largest data volume of spec §2 (300 deployments, 600 advisories, 180 day
 
 The slowest single plan was 30.7 ms at the largest volume, with 6 sweeps running in parallel.
 
-## Containers (`tools/measure_loss.py`)
+## Model validated against the real service (fresh seeds 101–105)
 
-This runs the same quarters against the real service: a `starting` container and a default
-container. It is pending until the core is merged; see the room handoff for its table.
+These seeds were not used to tune anything. The real service is builder/core ebe7488 with this
+branch's planner, run on the host as two processes: `PLANNER_POLICY=starting` on port 18081 and the
+default on port 18082, each started with `DATA_DIR=... PORT=... python3.12 -m app`. It was measured
+with `python stage-1/tools/measure_loss.py --seeds 101-105`. The model column comes from
+`python stage-1/tools/sweep.py --seeds 101-105 --variants "H=7"`.
+
+| seed | starting, service | starting, model | default, service | default, model | change |
+|---|---|---|---|---|---|
+| 101 | 60511049 | 60511049 | 33471276 | 33471276 | -44.7% |
+| 102 | 78840320 | 78840320 | 40951244 | 40951244 | -48.1% |
+| 103 | 66558863 | 66558863 | 32808681 | 32808681 | -50.7% |
+| 104 | 58242202 | 58242202 | 32645517 | 32645517 | -43.9% |
+| 105 | 50777632 | 50777632 | 25112205 | 25112205 | -50.5% |
+| mean | 62986013 | 62986013 | 32997785 | 32997785 | **-47.6%** |
+
+The service and the model give identical losses for both policies on every seed, and world_1.audit
+was clean on all of them. The slowest response the simulator saw from the service was 0.166 s.
+
+The model on fresh seeds 106–110 gave a change of -53.1% (worst seed -46.1%). Across seeds 101–110
+the mean change is -50.6%.
+
+## Containers (`tools/measure_loss.py --docker`)
+
+Pending until the core is accepted and the machine is free for a heavy run.
