@@ -42,3 +42,18 @@ Owner: lead. Later entries may be added by any seat via the lead.
   improved without touching the HTTP core. An environment variable `PLANNER_POLICY=starting`
   selects the §14 starting policy (used only to measure the baseline loss); the default is
   the improved policy.
+- **D11 — reset ids.** `team_id` and `deployment_id` in the reset body must match the §3 id
+  pattern, or the reset is `422 validation_failed`. Reason: §3 says ids match that pattern,
+  with no exception for the reset.
+- **D12 — `GET /exposures` precedence.** The `deployment_id` query parameter names a resource
+  the way a path id does, so its `404 not_found` comes before `422` for `limit`/`after`,
+  following the §4 order (path ids before the body).
+- **D13 — methods and paths.** A known path with a method it does not serve is
+  `405 method_not_allowed`; an unknown path is `404 not_found`. The spec does not cover
+  either case.
+- **D14 — `limit` syntax.** Only plain ASCII digits are accepted (no sign, spaces, or
+  leading `+`), value 1–500. Anything else is `422 validation_failed`.
+- **D15 — unreadable bodies.** A body that cannot be read or decoded (a bad Content-Length,
+  one over the 64 MiB cap, invalid UTF-8, invalid JSON) is a malformed body:
+  `422 validation_failed`, never `400`. The token and permission checks still come first
+  where the request line and headers allow it. Reason: §4 names 422 for a malformed body.
