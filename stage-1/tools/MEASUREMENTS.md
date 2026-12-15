@@ -69,9 +69,42 @@ was clean on all of them. The slowest response the simulator saw from the servic
 The model on fresh seeds 106–110 gave a change of -53.1% (worst seed -46.1%). Across seeds 101–110
 the mean change is -50.5%.
 
-## Containers (`tools/measure_loss.py --docker`)
+## Containers (`tools/measure_loss.py --docker`), seeds 101–110
 
-Pending until the core is accepted and the machine is free for a heavy run.
+These seeds were not used to tune anything. The image was built from this branch, with main
+97bc6bc merged in. One container ran with `PLANNER_POLICY=starting` and one with the default
+policy, each with `--cpus 2 --memory 3g`. Commands: `python -u stage-1/tools/measure_loss.py --docker
+--seeds 101`, then `--seeds 102-110` (two runs, because the first 10-seed run hit a 30-minute tool
+limit). The model column is the in-process model on the same seeds (`tools/sweep.py`,
+`tools/compare_reference.py`).
+
+| seed | starting, container | improved, container | change | equals the model |
+|---|---|---|---|---|
+| 101 | 60511049 | 33471276 | -44.7% | yes, both |
+| 102 | 78840320 | 40951244 | -48.1% | yes, both |
+| 103 | 66558863 | 32808681 | -50.7% | yes, both |
+| 104 | 58242202 | 32645517 | -43.9% | yes, both |
+| 105 | 50777632 | 25112205 | -50.5% | yes, both |
+| 106 | 64641994 | 34854627 | -46.1% | yes, both |
+| 107 | 62466235 | 30207545 | -51.6% | yes, both |
+| 108 | 89762033 | 35734851 | -60.2% | yes, both |
+| 109 | 86220043 | 40763304 | -52.7% | yes, both |
+| 110 | 61433599 | 29523203 | -51.9% | yes, both |
+| mean | 67945397 | 33607245 | **-50.5%** (mean quarter_score 50.0) | |
+
+world_1.audit was clean on all 20 quarters. The slowest response the simulator saw from a
+container was 0.307 s (seed 101, improved). Every other response was at most 0.214 s.
+
+## POST /plans through the container at dense states (`tools/time_plan_http.py`)
+
+Same image, one container with `--cpus 2 --memory 3g`, slots=1000, 5 plans per state, nothing
+carried out between them. This core is main 97bc6bc, so it does not yet include the builder's
+fa7ff60 view caching.
+
+| state | open exposures | improved, slowest / median | starting, slowest / median |
+|---|---|---|---|
+| 1 pkg × 3000 rel, 600 adv × 10 | 109320 | 193.4 / 168.2 ms | 212.0 / 160.5 ms |
+| verifier extreme-155k (width 300) | 155681 | 197.0 / 182.9 ms | 209.4 / 153.4 ms |
 
 ## Further ideas tried (tuning seeds 1–20) and unseen seeds 201–220
 
@@ -126,3 +159,20 @@ tie is now built in). This is shown two ways:
 
 The last row is an extra case added beyond the builder's table. Each case is a timed test in
 `tests/planner/test_equivalence.py`, which must finish under 200 ms.
+
+## Landing summary (stress cases, host, no other load)
+
+`python stage-1/tools/stress_planner.py` reports planner time only, with slots=1000.
+
+| case | open | starting | improved |
+|---|---|---|---|
+| 100 pkgs × 30 rel, 600 adv × 1 | 7258 | 4.0 ms | 9.4 ms |
+| same, 10 ranges | 37065 | 21.1 ms | 36.8 ms |
+| 10 pkgs × 300 rel, 600 adv × 3 | 52656 | 32.0 ms | 62.5 ms |
+| 1 pkg × 3000 rel, 600 adv × 1 | 17875 | 21.6 ms | 27.3 ms |
+| 1 pkg × 3000 rel, 600 adv × 10 | 109320 | 119.4 ms | 124.9 ms |
+| verifier dense-60k | 60838 | 43.2 ms | 68.2 ms |
+| verifier extreme-155k | 155681 | 95.8 ms | 120.3 ms |
+
+The suite passes: `python -m pytest -q tests` gives `1079 passed`. `check_plan_rules.py --trials 30`,
+run against a host process of this branch, gives `ok: 30 trials, 750 plans` for each policy.
