@@ -69,9 +69,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             raw = self._body()
         except ValueError:
+            # A bad or oversized Content-Length or a broken chunked body is a malformed body
+            # (decision D15): the service still checks token and permission first, then
+            # answers 422. The unread rest of the stream cannot be trusted, so close after.
             self.close_connection = True
-            self._send(*error(400, "validation_failed", "unreadable body"))
-            return
+            raw = None
         try:
             parts = urlsplit(self.path)
             keys = [_header_text(k) for k in self.headers.get_all("Idempotency-Key") or []]
