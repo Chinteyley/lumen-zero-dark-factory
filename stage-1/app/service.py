@@ -240,7 +240,10 @@ def digest(lines):
 
 
 def parse_json(raw):
-    """A request body as JSON; raises Invalid on anything else."""
+    """A request body as JSON; raises Invalid on anything else. `raw` is None when the body
+    could not be read at all (decision D15)."""
+    if raw is None:
+        raise v.Invalid("the body could not be read")
     try:
         text = raw.decode("utf-8")
         return json.loads(text, parse_constant=_no_constant)

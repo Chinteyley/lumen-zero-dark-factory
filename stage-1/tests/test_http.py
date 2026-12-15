@@ -100,6 +100,35 @@ def test_fifty_in_flight(proc):  # L025
         assert set(statuses) == {200}
 
 
+def raw_request(port, head):
+    """Send raw request bytes and return the status code and JSON body of the answer."""
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+        sock.sendall(head)
+        data = b""
+        while b"\r\n\r\n" not in data:
+            data += sock.recv(65536)
+        header, _, rest = data.partition(b"\r\n\r\n")
+        length = int(next(line.split(b":")[1] for line in header.split(b"\r\n")
+                          if line.lower().startswith(b"content-length")))
+        while len(rest) < length:
+            rest += sock.recv(65536)
+        return int(header.split(b" ")[1]), json.loads(rest[:length])
+
+
+@pytest.mark.parametrize("length", [b"abc", b"-5", str(65 * 1024 * 1024).encode()])
+def test_unreadable_bodies_are_422_after_token_checks(proc, length):  # D15 L052 L055
+    def ask(path, token):
+        return raw_request(proc.port, b"POST " + path + b" HTTP/1.1\r\nHost: x\r\n"
+                           b"Authorization: Bearer " + token + b"\r\n"
+                           b"Idempotency-Key: k\r\nContent-Length: " + length + b"\r\n\r\n")
+    assert ask(b"/releases", b"nobody")[0] == 401
+    assert ask(b"/releases", OPS.encode())[0] == 403
+    status, answer = ask(b"/releases", FEED.encode())
+    assert (status, answer["error"]["code"]) == (422, "validation_failed")
+    assert ask(b"/_test/reset", b"")[0] == 422
+    assert proc.call("GET", "/summary", OPS)[1]["day"] == 0     # still serving, unchanged
+
+
 def test_kill_keeps_every_answer(proc):  # L029 L176
     assert proc.call("POST", "/releases", FEED,
                      {"package": "libz", "version": "1.0.0", "day": 0}, "r")[0] == 201
