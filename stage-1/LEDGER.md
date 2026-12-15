@@ -1,0 +1,185 @@
+# Stage 1 requirement ledger
+
+Source: `challenges/exposure/spec/stage-1.md` (the Stage 1 spec). Every testable statement,
+one per line, quoting the spec's words. This ledger is the contract; the supplied sample
+checks are smoke tests only. Section numbers refer to the spec. Interpretations of unclear
+text are recorded in `DECISIONS.md` (D-numbers) and referenced here.
+
+## Invariants (§1)
+
+- L001 §1.1 "What a deployment runs is what its latest scan reported. Nothing else changes it." (plans, changes, releases never alter `packages`)
+- L002 §1.2 "A deployment is exposed to an advisory exactly while it runs the advisory's package at a version inside one of the advisory's ranges."
+- L003 §1.3 "A plan upgrades only deployments whose windows include the plan's day"
+- L004 §1.3 "only packages the deployment runs"
+- L005 §1.3 "only to a released version newer than the one it runs"
+- L006 §1.3 "It makes at most `slots` upgrades"
+- L007 §1.3 "and at most one per deployment and package."
+- L008 §1.4 "A plan makes fewer than `slots` upgrades only when no further upgrade allowed by 3 would close an open exposure."
+- L009 §1.5 "An exposure's fix-by day is set when the exposure opens and never changes." (not by severity, criticality or window changes)
+- L010 §1 All the above "apply to all operations, including concurrent requests and retries".
+- L011 §1 "Days are integers and all arithmetic is exact." (no floats in weights/risk/loss)
+
+## Delivery and limits (§2)
+
+- L020 §2 Deliver an HTTP service, a `Dockerfile` and a `RUN.md` "with a command that builds and starts the service without manual setup."
+- L021 §2 Image "started with `-e PORT=<port>` and a port mapping"; service listens on `$PORT` (on all interfaces).
+- L022 §2 "Runtime networking has no outbound access." (no runtime downloads; deps installed at build)
+- L023 §2 Limits: 2 vCPU, 3 GiB memory.
+- L024 §2 "Start to first healthy response" ≤ 60 s (including after a restart with a full data volume).
+- L025 §2 "Concurrent requests: up to 50 in flight" — all served correctly.
+- L026 §2 Data volume up to "20 teams, 300 deployments, 100 packages, 3,000 releases, 600 advisories, 30 packages per deployment and 180 days".
+- L027 §2 "Per-request timeout 1 s (10 s for `POST /_test/reset` and `POST /_test/import`)" — at full data volume, every endpoint incl. `POST /plans`, `GET /summary`, `GET /_test/export`.
+- L028 §2 "Disk: kept across a restart of the container".
+- L029 §2 "State survives a restart of the container, including one that gives the process no chance to shut down: every response the service has sent stays true after it." (durable before responding; SIGKILL-safe)
+
+## Days, versions, ranges, names (§3)
+
+- L030 §3 "Every request that changes state carries `day`, an integer 0 or more." (missing/negative/non-integer/bool → 422)
+- L031 §3 "The service takes the day from the request and never from its own clock."
+- L032 §3 "A request whose `day` is lower than the highest `day` the service has accepted is refused with `409 stale_time`, changing nothing." (equal day is accepted)
+- L033 §3 "The highest accepted `day` rises only with a `200` or `201` response." (a refused request with a higher day does not raise it)
+- L034 §3 "A day `d` is in a deployment's windows when `d mod 7` is one of its `windows`."
+- L035 §3 Version "is `MAJOR.MINOR.PATCH`: three non-negative integers of at most 9 digits each, separated by dots, with no leading zero (`0` itself is allowed) and nothing else." (reject `01.0.0`, `1.0`, `1.0.0.0`, `v1.0.0`, ` 1.0.0`, `1.0.0-rc1`, `1234567890.0.0`, `+1.0.0`, non-ASCII digits, non-strings)
+- L036 §3 "Versions compare component by component, as numbers: `1.10.0` is newer than `1.9.0`."
+- L037 §3 "Any other text where a version is expected is `422 validation_failed`."
+- L038 §3 Range "is `{"introduced": <version or null>, "fixed": <version or null>}`." (both keys required; extra key → 422, D3)
+- L039 §3 "A version `v` is inside it when `introduced` is null or `v` is at least `introduced`, and `fixed` is null or `v` is older than `fixed`."
+- L040 §3 "When both are versions, `introduced` is older than `fixed`." (otherwise 422)
+- L041 §3 "A package name matches `^[a-z0-9][a-z0-9-]{0,63}$`." (else 422; full match, no trailing newline)
+- L042 §3 "Ids (`team_id`, `deployment_id`, `advisory_id`) match `^[A-Za-z0-9_.:-]{1,64}$`." (else 422 in bodies)
+- L043 §3 "Wherever names or ids give an order, they compare as strings, character by character." (code-point order, not locale/natural)
+
+## Runtime contract (§4)
+
+- L050 §4 "`GET /health` returns `200` once the service is ready." (no auth)
+- L051 §4 "Errors are `{"error": {"code": "<code>", "message": "<text>"}}` with the status given in this document."
+- L052 §4 "A malformed body, a missing field, a wrong type or a value out of range is `422 validation_failed`." (non-JSON, JSON not an object, bool where int expected, floats where int expected)
+- L053 §4 "A request body, or an object inside it, with a field that is not named for it is `422 validation_failed`." (incl. nested range / package / team / deployment objects)
+- L054 §4 "An unknown id in a path is `404 not_found`."
+- L055 §4 Check order: "the token, what the caller may do, the ids in the path, the body, a repeated key (§12), `stale_time` (§3), then the state the request needs." First failure is the response.
+- L056 §4 "`POST /_test/reset` replaces all state with the body below and returns `204`."
+- L057 §4 reset: "An invalid body is `422 validation_failed` and changes nothing."
+- L058 §4 reset body has exactly `teams`, `deployments`, `feed_token`, `scanner_token`, `ops_token`; team = {team_id, token}; deployment = {deployment_id, team_id, criticality, windows}.
+- L059 §4 "Ids and tokens are unique non-empty strings." (duplicate team_id / deployment_id / any token across all callers → 422)
+- L060 §4 "`criticality` is an integer from 1 to 5."
+- L061 §4 "`windows` is a non-empty list of distinct integers from 0 to 6."
+- L062 §4 "Every deployment's `team_id` is a listed team."
+- L063 §4 "After a reset the highest accepted `day` is 0 and there are no releases, advisories, scans or plans." (also no exposures, idempotency records, rotated tokens)
+- L064 §4 `/_test/` endpoints need no token (§5).
+
+## Callers and tokens (§5)
+
+- L070 §5 "Every endpoint except `/health` and the `/_test/` endpoints requires `Authorization: Bearer <token>`."
+- L071 §5 "A missing or unknown token is `401 unauthenticated`."
+- L072 §5 "A token that is known but not allowed to make the call is `403 forbidden`."
+- L073 §5 feed may "publish releases and advisories; flag an advisory exploited" (only).
+- L074 §5 scanner may "report scans" (only).
+- L075 §5 team may "read its own deployments and their exposures" (GET /deployments/{id} own, GET /exposures own).
+- L076 §5 ops may "ask for plans; change deployments; give new tokens; read every deployment, exposure and advisory, and the summary".
+- L077 §5 "Another team's deployment is `404 not_found` to a team, not `403`."
+- L078 §5 `POST /tokens` (ops) body `{"team_id"|"role", "token", "day"}` → `200 {"token": {"team_id": "t1", "day": 12}}` (D1: `role` is `feed` or `scanner`; answer echoes `role` or `team_id`).
+- L079 §5 "The body names exactly one of `role`, `feed` or `scanner`, and `team_id`; anything else is `422 validation_failed`." (D1: both or neither of role/team_id → 422; role other than feed/scanner → 422)
+- L080 §5 "An unknown team is `404 not_found`."
+- L081 §5 "A token that any caller holds or has held is `409 token_taken`." (incl. ops token, reset tokens, earlier rotated-out tokens)
+- L082 §5 "From then on the caller's old token is unknown and the new one acts as that caller." (old → 401)
+- L083 §5 "The answer does not repeat the token."
+
+## Releases (§6)
+
+- L090 §6 `POST /releases` (feed) `{"package","version","day"}` → `201 {"release": {"package","version","day"}}`.
+- L091 §6 "A package exists once it has a release."
+- L092 §6 "Releasing a package and version that are already released is `409 already_released`."
+- L093 §6/§3 Releases may arrive in any version order; "newer"/"oldest newer" use version order, not publication order.
+
+## Advisories (§7)
+
+- L100 §7 `POST /advisories` (feed) body `advisory_id, package, ranges, severity, likelihood, day`.
+- L101 §7 "`ranges` holds 1 to 10 ranges."
+- L102 §7 "`severity` is an integer from 0 to 100 and `likelihood` an integer from 0 to 1,000 (per mille)."
+- L103 §7 "The package need not have a release yet."
+- L104 §7 "A known `advisory_id` is `409 already_exists`."
+- L105 §7 Accepted: `201 {"advisory": {advisory_id, package, ranges, severity, likelihood, "published_day": <day>, "exploited_day": null}}`.
+- L106 §7 `POST /advisories/{advisory_id}/exploited` (feed) `{"day": 9}` → `200 {"advisory": {..., "exploited_day": 9}}`.
+- L107 §7 "An advisory already flagged is `409 already_exploited`."
+- L108 §7 "`GET /advisories/{advisory_id}` (ops) returns `{"advisory": {...}}`." (unknown → 404)
+- L109 §9 Publishing an advisory opens exposures on its `day` for every deployment currently running an affected version.
+
+## Deployments and scans (§8)
+
+- L110 §8 `POST /deployments/{deployment_id}/scans` (scanner) `{"day", "packages": [{"package","version"}]}` → `200 {"deployment": {...}}`.
+- L111 §8 "The list replaces everything the deployment runs; an empty list means it runs nothing."
+- L112 §8 "A package listed twice is `422 validation_failed`."
+- L113 §8 "A package and version that have not been released is `409 unknown_release`."
+- L114 §8 `GET /deployments/{id}` (team own, ops) → `{"deployment": {deployment_id, team_id, criticality, windows, packages, last_scan_day}}`.
+- L115 §8 "`packages` is in package order." (string order)
+- L116 §8 "`last_scan_day` is `null` before the first scan."
+- L117 §8 `POST /deployments/{id}/changes` (ops) `{"day", "criticality"?, "windows"?}` → `200 {"deployment": {...}}`.
+- L118 §8 "A change carries `day` and at least one of `criticality` and `windows`, each as in §4." (neither → 422; windows validated like reset)
+- L119 §8 "From the change's `day` on, the deployment has the new values: its record, its weights (§11) and the plans asked for after the change (§10) use them."
+- L120 §8 "A change does not move the fix-by day of an exposure already open."
+- L121 D2 `windows` in records are returned in ascending order.
+
+## Exposures (§9)
+
+- L130 §9 "An exposure is one deployment exposed to one advisory (§1, rule 2)."
+- L131 §9 "It opens on the day rule 2 starts to hold, through a scan or through the advisory's publication, and closes on the day it stops holding."
+- L132 §9 "An exposure that closes and later holds again is a new exposure." (new opened_day, new fix_by)
+- L133 §9 A rescan that keeps the deployment inside a range (same or other affected version) keeps the exposure open with its original opened_day/fix_by; `version` shows the current version (D4).
+- L134 §9 Exposure record: `deployment_id, advisory_id, package, version, opened_day, fix_by, exploited, overdue`.
+- L135 §9 "`version` is the version the deployment runs."
+- L136 §9 "`fix_by = opened_day + 7` for `severity` 90 or more, `+ 30` for 70 to 89, `+ 90` for 40 to 69 and `+ 180` below 40."
+- L137 §9 "`exploited` is true once the advisory has an `exploited_day`."
+- L138 §9 "`overdue` is true when the highest accepted `day` is greater than `fix_by`."
+- L139 §9 "`GET /exposures` returns `{"exposures": [...], "has_more": bool}`: the open exposures in `deployment_id` order, then `advisory_id`."
+- L140 §9 "A team sees only its own deployments' exposures; ops sees all."
+- L141 §9 Query `deployment_id` "(only that deployment's)".
+- L142 §9 `limit` "(1 to 500, default 100)".
+- L143 §9 `after` "(`<deployment_id>/<advisory_id>`: the list continues with the exposures that sort after it)" (the named pair need not exist).
+- L144 §9 "A `deployment_id` that is unknown, or is another team's to a team, is `404 not_found`."
+- L145 §9 "A `limit` outside its range or an `after` that is not two ids joined by `/` is `422 validation_failed`." (non-integer limit → 422; unknown query parameter → 422, D5)
+- L146 §9 `has_more` true exactly when more exposures follow the returned page.
+
+## Plans (§10)
+
+- L150 §10 `POST /plans` (ops) `{"day","slots"}` → `201 {"plan": {"day","slots","upgrades": [{"deployment_id","package","version"}]}}`.
+- L151 §10 "`slots` is an integer from 0 to 1,000."
+- L152 §10 "The plan follows rules 3 and 4 of §1." (L003–L008)
+- L153 §10 "There is one plan per day: asking for a plan for a day that already has one is `409 already_planned`."
+- L154 §10 "An upgrade closes an exposure when the advisory's ranges do not contain the upgrade's version."
+- L155 §10 "A plan changes nothing a deployment runs (§1, rule 1)."
+- L156 §10/§8 Plans use criticality/windows in force on the plan's day (changes up to and including that day).
+
+## Risk, summary, loss (§11)
+
+- L160 §11 "weight = criticality × severity × (10 if the advisory's exploited_day ≤ d else 1) × (5 if d > fix_by else 1)".
+- L161 §11 "with the criticality the deployment has on day `d` (§8)."
+- L162 §11 "`GET /summary` (ops) returns the fleet as of the highest accepted `day`": `{"day","open_exposures","overdue","exploited_open","risk"}`.
+- L163 §11 "`exploited_open` counts open exposures whose `exploited` is true."
+- L164 §11 "`risk` is the sum of the weights of the open exposures on that day."
+- L165 §11 Loss is "the sum, over its days, of the weights of the exposures that hold once that day's plan has been carried out." (objective for the planner; not an endpoint)
+
+## Retries (§12)
+
+- L170 §12 `POST /releases`, `/advisories`, `/advisories/{id}/exploited`, `/deployments/{id}/scans`, `/deployments/{id}/changes`, `/tokens`, `/plans` "require an `Idempotency-Key` header of 1 to 200 characters; a missing or invalid one is `422 validation_failed`."
+- L171 §12 "Keys are scoped to the caller, not to its token: a caller keeps its keys when it gets a new token." (two different callers may use the same key independently)
+- L172 §12 "Repeating a request with the same key and the same body returns the first response again, status and body, and changes nothing"
+- L173 §12 "That includes a first response that was a refusal." (e.g. a 409 already_released / 409 stale_time / 422 body error stored and replayed — subject to check order L055: errors before the key stage are not stored, D6)
+- L174 §12 "The same key with a different body or on a different path is `409 idempotency_key_reuse`."
+- L175 §12 "A repeat is recognised before the `stale_time` check, so a retry of an earlier request still returns its response."
+- L176 §12 "A repeat is recognised after a restart of the container (§2)."
+- L177 §12/§2 Concurrent duplicates of the same key+body produce one effect and identical responses.
+
+## State transfer (§13)
+
+- L180 §13 "`GET /_test/export` returns a JSON document from which `POST /_test/import` restores the service"
+- L181 §13 Export covers "the teams, deployments and tokens of the reset, every release, advisory, scan, change, new token, exposure and plan, the highest accepted `day`, and the completed responses of §12."
+- L182 §13 "A successful import returns `204`."
+- L183 §13 "After an import, the service behaves as the exporting one would have." (incl. idempotent replays, stale_time, token_taken, already_planned, closed-exposure history)
+- L184 §13 "The format of the document is the service's own."
+- L185 §13 "An import of a document the service did not produce is `422 validation_failed` and changes nothing."
+- L186 §13/§2 Imported state is durable across restart.
+
+## Starting policy and objective (§14)
+
+- L190 §14 Starting policy (baseline, not required): candidates = open exposures on deployments whose windows include the day and which some newer released version would close; rank by weight on that day desc, tie lower deployment_id then lower advisory_id; for each, if no upgrade yet for that deployment+package, add one to "the oldest released version newer than the one the deployment runs that lies outside every range of that advisory"; stop at `slots` or end of list.
+- L191 §14 "A service that plans better than this policy ends the same quarter with a lower one." (objective: minimise §11 loss without breaking L003–L008)
