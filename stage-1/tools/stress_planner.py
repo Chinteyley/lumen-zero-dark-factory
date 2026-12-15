@@ -27,11 +27,51 @@ CASES = [
     ("skewed: 10 pkgs x 300 rel, 600 adv x3", (10, 300, 600, 300, 10, 3)),
     ("one pkg: 3000 rel, 600 adv x1", (1, 3000, 600, 300, 1, 1)),
     ("one pkg: 3000 rel, 600 adv x10", (1, 3000, 600, 300, 1, 10)),
+    ("verifier dense-60k (width 40)", ("dense", 40)),
+    ("verifier extreme-155k (width 300)", ("dense", 300)),
 ]
 
 
-def build(npkg, nrel, nadv, ndep, pkgs_per_dep, nranges, seed=1):  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
-    """A planner input of the given shape (the builder's construction)."""
+def build_dense(width, seed=11):  # pylint: disable=too-many-locals
+    """The verifier's dense shape (acceptance/test_dense_plan.py): 300 deployments x 10
+    packages, 10 packages x 300 releases, 600 advisories x 3 ranges; `width` bounds how far a
+    range reaches (300: anywhere above its start)."""
+    rng = random.Random(seed)
+    deployments = {f"dep{i:03d}": {"criticality": rng.randint(1, 5),
+                                   "windows": frozenset(range(7)), "packages": {}}
+                   for i in range(300)}
+    pkgs = [f"pkg{i}" for i in range(10)]
+    versions = [(1 + j // 100, j % 100, 0) for j in range(300)]
+    releases = {p: list(versions) for p in pkgs}
+    advisories = {}
+    for i in range(600):
+        ranges = []
+        for _ in range(3):
+            lo = rng.randrange(0, 150)
+            hi = rng.randrange(lo + 1, 300) if width >= 300 else \
+                min(300, lo + rng.randrange(1, width))
+            ranges.append((versions[lo], versions[hi] if hi < 300 else None))
+        advisories[f"ADV{i:04d}"] = {"package": pkgs[i % 10], "ranges": ranges,
+                                     "severity": rng.choice([20, 45, 75, 95]),
+                                     "likelihood": 100, "published_day": 0,
+                                     "exploited_day": None}
+    for row in deployments.values():
+        row["packages"] = {p: versions[rng.randrange(40, 160)] for p in pkgs}
+    exposures = []
+    for d, row in deployments.items():
+        for a, adv in advisories.items():
+            v = row["packages"][adv["package"]]
+            if planner.inside(v, adv["ranges"]):
+                exposures.append({"deployment_id": d, "advisory_id": a,
+                                  "package": adv["package"], "opened_day": 0, "fix_by": 30})
+    return deployments, advisories, exposures, releases
+
+
+def build(npkg, nrel=None, nadv=None, ndep=None, pkgs_per_dep=None, nranges=None, seed=1):  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
+    """A planner input of the given shape (the builder's construction), or ("dense", width)
+    for the verifier's."""
+    if npkg == "dense":
+        return build_dense(nrel)
     rng = random.Random(seed)
     names = [f"p{i:03}" for i in range(npkg)]
     releases = {p: [(1, 0, k) for k in range(nrel)] for p in names}
