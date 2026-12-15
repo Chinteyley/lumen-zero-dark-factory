@@ -77,7 +77,8 @@ def main() -> int:  # pylint: disable=too-many-locals
     for aid, a in advisories.items():
         status, answer, _ = c.call("POST", "/advisories", {
             "advisory_id": aid, "package": a["package"],
-            "ranges": [{"introduced": vs(lo), "fixed": vs(hi)} for lo, hi in a["ranges"]],
+            "ranges": [{"introduced": None if lo is None else vs(lo),
+                        "fixed": None if hi is None else vs(hi)} for lo, hi in a["ranges"]],
             "severity": a["severity"], "likelihood": a["likelihood"], "day": 0}, feed)
         assert status == 201, answer
     for did, row in deployments.items():
