@@ -149,3 +149,17 @@ with `--cpus 2 --memory 3g -e PORT=8080`, runs everything). Against a running se
 | L186 | T::test_import_durable_across_restart [restart] |
 | L190 | Justification: the starting policy is a baseline, not a requirement; the specialist's `PLANNER_POLICY=starting` is measured by their loss tools, not by this suite |
 | L191 | Justification: rule safety (L003–L008) is checked by Model.check_plan on every plan in T and V; the loss comparison is the harness held-quarter score, reported at the gate |
+
+## Later decisions (main @ 73c0f5f)
+
+| Decision | Covered by |
+|---|---|
+| D11 reset ids match §3 | C::test_invalid_reset_is_422_and_changes_nothing (empty, `a/b`, `t 1`) |
+| D12 exposures 404 before 422 | test_decisions_late.py::test_exposures_unknown_deployment_before_bad_limit, C::test_order_path_before_body_and_key |
+| D13 405 / 404 | test_decisions_late.py::test_wrong_method_is_405 (10), ::test_unknown_path_is_404 (6) |
+| D14 limit plain digits | test_decisions_late.py::test_limit_plain_digits_only (8), ::test_limit_leading_zero_digits_ok |
+| D15 unreadable body 422 | test_decisions_late.py::test_invalid_utf8_body_is_422, ::test_bad_content_length_is_422, ::test_oversized_content_length_is_422, ::test_bad_content_length_still_401_without_token |
+
+Plan rules are also checked by the specialist's independent checker,
+`stage-1/tools/check_plan_rules.py --url $BASE_URL --trials 30`, run against the container
+(`EXTRA_CMD` in run.sh) for every review and the gate.

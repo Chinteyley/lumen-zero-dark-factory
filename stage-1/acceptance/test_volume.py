@@ -27,11 +27,13 @@ TEAMS, DEPS, PKGS, RELS_PER_PKG, ADVS, PKGS_PER_DEP, DAYS = 20, 300, 100, 30, 60
 class Timer:
     def __init__(self):
         self.slowest = {}
+        self.all = {}
 
     def call(self, label, fn, *a, **kw):
         t = time.monotonic()
         r = fn(*a, **kw)
         dt = time.monotonic() - t
+        self.all.setdefault(label, []).append(dt)
         if dt > self.slowest.get(label, (0, None))[0]:
             self.slowest[label] = (dt, r.status_code)
         return r
@@ -104,11 +106,11 @@ def test_full_volume_latency():
     ops = client(h.OPS)
     try:
         for day in range(1, DAYS):
-            for p, v in later[:2]:
+            for p, v in later[:6]:
                 assert post(h.FEED, "release", "/releases",
                             {"package": p, "version": v, "day": day}).status_code == 201
                 m.release(p, v, day)
-            later = later[2:]
+            later = later[6:]
             if day % 9 == 0:
                 aid = advs[rng.randrange(len(advs))][0]
                 if m.advisories[aid]["exploited_day"] is None:
@@ -144,6 +146,7 @@ def test_full_volume_latency():
                 r = t.call("export", httpx.get, f"{h.BASE_URL}/_test/export",
                            timeout=h.LONG_TIMEOUT)
                 assert r.status_code == 200
+        assert not later, f"{len(later)} releases never sent: the run is below full volume"
         doc = r.json()
         imp = t.call("import", httpx.post, f"{h.BASE_URL}/_test/import", json=doc,
                      timeout=h.LONG_TIMEOUT)
@@ -156,9 +159,12 @@ def test_full_volume_latency():
             assert ops.get("/summary", timeout=h.TIMEOUT).json() == m.summary()
     finally:
         ops.close()
-        print("\nslowest per kind (s):")
+        print("\nper kind: count, p50, p99, max (s):")
         for k, (dt, code) in sorted(t.slowest.items()):
-            print(f"  {k:20s} {dt:.3f}  ({code})")
+            xs = sorted(t.all.get(k, [dt]))
+            p50 = xs[len(xs) // 2]
+            p99 = xs[min(len(xs) - 1, (len(xs) * 99) // 100)]
+            print(f"  {k:20s} n={len(xs):5d} p50={p50:.3f} p99={p99:.3f} max={dt:.3f} ({code})")
     limits = {"reset": 10, "import": 10, "restart_to_healthy": 60}
     late = {k: v[0] for k, v in t.slowest.items() if v[0] > limits.get(k, 1.0)}
     assert not late, f"L027: requests over their limit: {late}"

@@ -27,4 +27,10 @@ echo "== healthy after $(( $(date +%s) - START )) s"
 export BASE_URL="http://127.0.0.1:$PORT"
 export RESTART_CMD="docker restart --signal KILL $NAME"
 cd "$HERE"
-"$PY" -m pytest -p no:randomly "$@"
+rc=0
+"$PY" -m pytest -p no:randomly "$@" || rc=$?
+if [ -n "${EXTRA_CMD:-}" ]; then
+  echo "== extra: $EXTRA_CMD"
+  (cd "$REPO" && eval "$EXTRA_CMD") || rc=$?
+fi
+exit $rc
