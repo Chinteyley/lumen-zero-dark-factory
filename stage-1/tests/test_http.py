@@ -1,0 +1,121 @@
+"""The service over real HTTP in a child process: concurrency (L025, L177) and a kill with no
+chance to shut down (L029, L176)."""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from helpers import FEED, OPS, SCANNER, fleet_body  # noqa: E402  pylint: disable=wrong-import-position
+
+STAGE = Path(__file__).resolve().parents[1]
+
+
+def free_port():
+    """A port nobody listens on."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+class Process:
+    """`python -m app` on a data directory."""
+
+    def __init__(self, data_dir):
+        self.data_dir, self.port, self.child = data_dir, free_port(), None
+
+    def start(self):
+        """Start and wait for /health."""
+        env = {**os.environ, "PORT": str(self.port), "DATA_DIR": str(self.data_dir)}
+        self.child = subprocess.Popen([sys.executable, "-m", "app"], cwd=STAGE, env=env)  # pylint: disable=consider-using-with
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            try:
+                if self.call("GET", "/health")[0] == 200:
+                    return
+            except OSError:
+                time.sleep(0.05)
+        raise AssertionError("no /health")
+
+    def kill(self):
+        """SIGKILL: no chance to shut down."""
+        self.child.send_signal(signal.SIGKILL)
+        self.child.wait()
+
+    def call(self, method, path, token=None, body=None, key=None):
+        """(status, answer)."""
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}{path}", method=method,
+            data=None if body is None else json.dumps(body).encode())
+        if token:
+            request.add_header("Authorization", f"Bearer {token}")
+        if key:
+            request.add_header("Idempotency-Key", key)
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                data = response.read()
+                return response.status, json.loads(data) if data else None
+        except urllib.error.HTTPError as failure:
+            return failure.code, json.loads(failure.read())
+
+
+@pytest.fixture
+def proc(tmp_path):
+    """A running service, reset to the small fleet."""
+    process = Process(tmp_path / "data")
+    process.start()
+    assert process.call("POST", "/_test/reset", body=fleet_body())[0] == 204
+    yield process
+    if process.child.poll() is None:
+        process.kill()
+
+
+def test_concurrent_duplicates_take_effect_once(proc):  # L025 L177
+    body = {"package": "libz", "version": "1.0.0", "day": 0}
+    with ThreadPoolExecutor(50) as pool:
+        answers = list(pool.map(lambda _: proc.call("POST", "/releases", FEED, body, "same"),
+                                range(50)))
+    assert answers == [(201, {"release": body})] * 50
+
+
+def test_fifty_in_flight(proc):  # L025
+    def release(i):
+        return proc.call("POST", "/releases", FEED,
+                         {"package": "libz", "version": f"1.0.{i}", "day": 0}, f"k{i}")[0]
+    with ThreadPoolExecutor(50) as pool:
+        assert set(pool.map(release, range(200))) == {201}
+    with ThreadPoolExecutor(50) as pool:
+        statuses = pool.map(lambda _: proc.call("GET", "/summary", OPS)[0], range(100))
+        assert set(statuses) == {200}
+
+
+def test_kill_keeps_every_answer(proc):  # L029 L176
+    assert proc.call("POST", "/releases", FEED,
+                     {"package": "libz", "version": "1.0.0", "day": 0}, "r")[0] == 201
+    proc.call("POST", "/advisories", FEED,
+              {"advisory_id": "A1", "package": "libz",
+               "ranges": [{"introduced": None, "fixed": None}], "severity": 50,
+               "likelihood": 1, "day": 1}, "a")
+    proc.call("POST", "/deployments/d1/scans", SCANNER,
+              {"day": 2, "packages": [{"package": "libz", "version": "1.0.0"}]}, "s")
+    plan = proc.call("POST", "/plans", OPS, {"day": 2, "slots": 3}, "p")
+    summary = proc.call("GET", "/summary", OPS)
+    proc.kill()
+    proc.start()
+    assert proc.call("GET", "/summary", OPS) == summary
+    assert proc.call("POST", "/plans", OPS, {"day": 2, "slots": 3}, "p") == plan
+    assert proc.call("POST", "/releases", FEED,
+                     {"package": "libz", "version": "1.0.0", "day": 0}, "r")[0] == 201
+    assert proc.call("POST", "/releases", FEED,
+                     {"package": "libz", "version": "1.0.0", "day": 2}, "r2")[0] == 409
