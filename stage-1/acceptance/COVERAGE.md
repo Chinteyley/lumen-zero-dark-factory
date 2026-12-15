@@ -163,3 +163,7 @@ with `--cpus 2 --memory 3g -e PORT=8080`, runs everything). Against a running se
 Plan rules are also checked by the specialist's independent checker,
 `stage-1/tools/check_plan_rules.py --url $BASE_URL --trials 30`, run against the container
 (`EXTRA_CMD` in run.sh) for every review and the gate.
+
+Dense-state latency (L027 at the L026 limits): `test_dense_plan.py` (opt in with
+`ACCEPT_DENSE=1`) times POST /plans, summary, exposures and export at about 60k and about
+150k open exposures (300 deployments x 600 advisories is a 180k ceiling).
