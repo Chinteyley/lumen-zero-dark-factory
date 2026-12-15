@@ -72,3 +72,25 @@ the mean change is -50.5%.
 ## Containers (`tools/measure_loss.py --docker`)
 
 Pending until the core is accepted and the machine is free for a heavy run.
+
+## Further ideas tried (tuning seeds 1–20) and unseen seeds 201–220
+
+These were tried in the model and then reverted. Each row is the mean change against the starting
+policy over seeds 1–20.
+
+| variant | mean | worst seed |
+|---|---|---|
+| default (H=7, credit over 7 days incl. ×5 after fix_by) | **-52.9%** | -41.2% |
+| horizon = days to the deployment's next window (rare windows first) | -45.2% | -32.9% |
+| horizon = 2 × days to next window | -44.6% | -32.9% |
+| horizon = 3 × days to next window | -43.7% | -32.2% |
+| H=7 × (days to next window) as a multiplier | -45.8% | -34.0% |
+| newest target within 5% / 20% / 50% of the best value | -52.9% | -41.2% |
+
+Giving priority to deployments whose next window is far off costs about 7 points, so it is not
+used. Trading value for a newer target has no measurable effect. The fix_by lookahead is already
+part of the default: the ×5 overdue factor on the days inside the 7-day credit.
+
+On unseen seeds 201–220, `python stage-1/tools/sweep.py --seeds 201-220 --jobs 8 --variants "H=7"`
+gives a mean of 70154013 for starting and 33133137 for the default: **-52.8%**, worst seed -41.0%.
+The slowest plan was 18.3 ms.
