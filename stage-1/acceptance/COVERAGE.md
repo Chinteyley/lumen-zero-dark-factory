@@ -167,3 +167,19 @@ Plan rules are also checked by the specialist's independent checker,
 Dense-state latency (L027 at the L026 limits): `test_dense_plan.py` (opt in with
 `ACCEPT_DENSE=1`) times POST /plans, summary, exposures and export at about 60k and about
 150k open exposures (300 deployments x 600 advisories is a 180k ceiling).
+
+## Second-read gaps (builder, on main @ 425ba6e) and D16 — test_gaps.py
+
+| Gap | Lines | Test |
+|---|---|---|
+| 1 old token cannot replay its key | L055, L082, L171 | test_old_token_cannot_replay_its_key_after_rotation |
+| 2 stale before token/exploited refusals | L055, L032 | test_stale_before_token_and_exploited_refusals |
+| 3 path before key reuse | L055, L174 | test_unknown_path_id_beats_key_reuse |
+| 4 refusals and their replays keep the day | L033 | test_state_refusals_and_their_replays_do_not_raise_day |
+| 5 middle token is unknown | L082 | test_middle_token_after_two_rotations_is_401 |
+| 6 / D16 token history ends at reset/import | L063, L081, L183 | test_d16_rotated_token_reusable_after_reset, test_d16_import_replaces_token_history |
+| 7 key replays after other callers used it | L171 | test_feed_key_replays_after_other_callers_used_it |
+| 8 import replaces a higher day and keys | L183 | test_import_replaces_higher_day_and_keys |
+| 9 continuity across two ranges | L133 (D4) | test_continuity_across_two_ranges_of_one_advisory |
+| 10 close + reopen same day is new | L131, L132 (D8) | test_close_and_reopen_same_day_is_new_exposure |
+| 11 publication-opened exposure keeps its day | L109, L133 | test_publication_opened_exposure_keeps_day_across_rescan |
