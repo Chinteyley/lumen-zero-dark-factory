@@ -94,3 +94,35 @@ part of the default: the ×5 overdue factor on the days inside the 7-day credit.
 On unseen seeds 201–220, `python stage-1/tools/sweep.py --seeds 201-220 --jobs 8 --variants "H=7"`
 gives a mean of 70154013 for starting and 33133137 for the default: **-52.8%**, worst seed -41.0%.
 The slowest plan was 18.3 ms.
+
+## Worst-case plan time (builder review, L026/L027)
+
+The 474f352 policies walked every newer release for each deployment+package, and checked every
+advisory of the package for each one. That took 2 s (improved) with 10 packages × 300 releases, and
+10 s (improved) or 1.4 s (starting) with 1 package × 3,000 releases. Both are inside L026.
+
+What changed:
+- The improved policy now searches blocks of releases between the advisories' range endpoints,
+  using a sparse-table argmin.
+- The starting policy now checks only the candidate points for the oldest closer: the first newer
+  release, and the first release at or after each `fixed`.
+
+The plans are identical to 474f352's (the PREFER_NEWEST flag is gone, since the newest target on a
+tie is now built in). This is shown two ways:
+- `tests/planner/test_equivalence.py` compares 300 random states against the frozen copy of
+  474f352 in `tests/planner/reference_planner.py`. The test fails if the tie-breaking is changed.
+- `python stage-1/tools/compare_reference.py --seeds 101-110` reports `1800 plans identical`, with
+  the same losses as above.
+
+`python stage-1/tools/stress_planner.py` (planner time, slots=1000, on this machine):
+
+| case | open exposures | starting | improved |
+|---|---|---|---|
+| 100 pkgs × 30 rel, 600 adv × 1 range | 7258 | 4.1 ms | 9.8 ms |
+| same, 10 ranges | 37065 | 21.9 ms | 37.3 ms |
+| 10 pkgs × 300 rel, 600 adv × 3 ranges | 52656 | 33.6 ms | 64.0 ms |
+| 1 pkg × 3000 rel, 600 adv × 1 range | 17875 | 17.7 ms | 15.9 ms |
+| 1 pkg × 3000 rel, 600 adv × 10 ranges | 109320 | 115.4 ms | 125.5 ms |
+
+The last row is an extra case added beyond the builder's table. Each case is a timed test in
+`tests/planner/test_equivalence.py`, which must finish under 200 ms.

@@ -2,7 +2,7 @@
 
     python stage-1/tools/sweep.py --seeds 1-8 --variants "H=1" "H=30" "H=30,GAP=1"
 
-A variant sets planner module parameters: H (HORIZON), GAP (GAP_POWER), NEWEST (0/1). The
+A variant sets planner module parameters: H (HORIZON), GAP (GAP_POWER), LIK (USE_LIKELIHOOD). The
 reference column is the starting policy (spec §14). Prints per-seed loss, mean and change.
 """
 from __future__ import annotations
@@ -18,7 +18,7 @@ TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 import model_loss  # noqa: E402  pylint: disable=wrong-import-position
 
-NAMES = {"H": "HORIZON", "GAP": "GAP_POWER", "NEWEST": "PREFER_NEWEST", "LIK": "USE_LIKELIHOOD"}
+NAMES = {"H": "HORIZON", "GAP": "GAP_POWER", "LIK": "USE_LIKELIHOOD"}
 
 
 def parse(variant: str) -> dict:

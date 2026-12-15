@@ -27,7 +27,7 @@ All arithmetic is on integers (spec §1).
 from __future__ import annotations
 
 import os
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 
 EXPLOITED_FACTOR = 10      # spec §11
 OVERDUE_FACTOR = 5         # spec §11
@@ -57,6 +57,35 @@ def newer(releases, package: str, running) -> list:
     return versions[bisect_right(versions, running):]
 
 
+def outside_points(versions, ranges) -> list:
+    """For `oldest_outside`: the indexes of `versions` (ascending) that are the first at or
+    after some range's `fixed` and lie outside every range, ascending."""
+    points = set()
+    for _, fixed in ranges:
+        if fixed is not None:
+            at = bisect_left(versions, fixed)
+            if at < len(versions) and not inside(versions[at], ranges):
+                points.add(at)
+    return sorted(points)
+
+
+def oldest_outside(versions, running, ranges, points=None):
+    """The oldest of `versions` (ascending) newer than `running` that lies outside every range,
+    or None. Only a few versions can be it: the first one newer than `running`, or else, for some
+    range, the first version at or after its `fixed` (a version right after one inside a range
+    that is itself outside that range must be at or after the range's `fixed`). `points` are
+    those of `outside_points(versions, ranges)`, which depend only on the advisory."""
+    first = bisect_right(versions, running)
+    if first >= len(versions):
+        return None
+    if not inside(versions[first], ranges):
+        return versions[first]
+    if points is None:
+        points = outside_points(versions, ranges)
+    at = bisect_right(points, first)
+    return versions[points[at]] if at < len(points) else None
+
+
 # --- the starting policy (spec §14) --------------------------------------------------------
 
 def starting_policy(day, slots, deployments, advisories, exposures, releases) -> list:
@@ -65,6 +94,7 @@ def starting_policy(day, slots, deployments, advisories, exposures, releases) ->
     not yet upgraded the oldest newer release outside every range of that advisory."""
     weekday = day % 7
     oldest_closer: dict = {}       # (advisory_id, running) -> version or None
+    points: dict = {}              # advisory_id -> outside_points of its package's releases
     ranked = []
     for e in exposures:
         deployment_id, advisory_id, package = e["deployment_id"], e["advisory_id"], e["package"]
@@ -77,9 +107,11 @@ def starting_policy(day, slots, deployments, advisories, exposures, releases) ->
             continue
         key = (advisory_id, running)
         if key not in oldest_closer:
-            ranges = advisory["ranges"]
-            oldest_closer[key] = next(
-                (v for v in newer(releases, package, running) if not inside(v, ranges)), None)
+            versions = releases.get(package, ())
+            if advisory_id not in points:
+                points[advisory_id] = outside_points(versions, advisory["ranges"])
+            oldest_closer[key] = oldest_outside(versions, running, advisory["ranges"],
+                                                points[advisory_id])
         target = oldest_closer[key]
         if target is None:
             continue
@@ -103,7 +135,6 @@ def starting_policy(day, slots, deployments, advisories, exposures, releases) ->
 BANDS = ((90, 7), (70, 30), (40, 90), (0, 180))      # spec §9: severity floor, days to fix
 HORIZON = 7             # days of weight an upgrade is credited with: one window cycle
 GAP_POWER = 0           # weight of the wait until the deployment's next window (0: ignored)
-PREFER_NEWEST = True    # among equally good targets, the newest (outside more future ranges)
 USE_LIKELIHOOD = False  # credit later days of an unexploited advisory with its likelihood
 
 
@@ -137,13 +168,88 @@ def next_window_gap(windows, day) -> int:
     return next(k for k in range(1, 8) if (day + k) % 7 in windows)
 
 
-def improved_policy(day, slots, deployments, advisories, exposures, releases) -> list:  # pylint: disable=too-many-locals,too-many-branches
+class _PackageView:  # pylint: disable=too-few-public-methods
+    """One package's releases grouped into blocks for a plan.
+
+    Which advisories contain a version changes only at the range endpoints (`introduced`,
+    `fixed`) of the package's advisories. A block is a run of consecutive releases between two
+    endpoints: every release in it is contained by the same advisories, so it suffices to
+    evaluate its newest release (`reps[b]`). `intervals[a]` lists the blocks [lo, hi) inside
+    advisory a; `fresh_sum[b]` is the credit of the exposures upgrading to block b would open
+    if none were open; `argmin(x, y)` is the block in [x, y] with the least `fresh_sum`, the
+    newest on a tie (a sparse table)."""
+
+    def __init__(self, versions, advisory_ids, advisories, fresh_credit):
+        endpoints = sorted({point for a in advisory_ids for r in advisories[a]["ranges"]
+                            for point in r if point is not None})
+        reps, last_segment = [], None
+        for v in versions:
+            segment = bisect_right(endpoints, v)
+            if reps and segment == last_segment:
+                reps[-1] = v
+            else:
+                reps.append(v)
+                last_segment = segment
+        self.reps = reps
+        count = len(reps)
+        self.intervals = {}
+        diff = [0] * (count + 1)
+        for a in advisory_ids:
+            spans = sorted((0 if lo is None else bisect_left(reps, lo),
+                            count if hi is None else bisect_left(reps, hi))
+                           for lo, hi in advisories[a]["ranges"])
+            merged = []
+            for lo, hi in spans:
+                if lo >= hi:
+                    continue
+                if merged and lo <= merged[-1][1]:
+                    merged[-1][1] = max(merged[-1][1], hi)
+                else:
+                    merged.append([lo, hi])
+            self.intervals[a] = merged
+            if merged:
+                credit_a = fresh_credit(a)
+                for lo, hi in merged:
+                    diff[lo] += credit_a
+                    diff[hi] -= credit_a
+        fresh_sum, running_total = [], 0
+        for b in range(count):
+            running_total += diff[b]
+            fresh_sum.append(running_total)
+        self.fresh_sum = fresh_sum
+        # sparse table of argmin over fresh_sum, ties to the larger index
+        table = [list(range(count))]
+        width = 1
+        while 2 * width <= count:
+            prev = table[-1]
+            row = []
+            for i in range(count - 2 * width + 1):
+                left, right = prev[i], prev[i + width]
+                row.append(right if fresh_sum[right] <= fresh_sum[left] else left)
+            table.append(row)
+            width *= 2
+        self.table = table
+
+    def argmin(self, x, y):
+        """The block in [x, y] with the least fresh_sum; the newest on a tie."""
+        level = (y - x + 1).bit_length() - 1
+        left, right = self.table[level][x], self.table[level][y - (1 << level) + 1]
+        return right if self.fresh_sum[right] <= self.fresh_sum[left] else left
+
+
+def improved_policy(day, slots, deployments, advisories, exposures, releases) -> list:  # pylint: disable=too-many-locals,too-many-branches,too-many-statements
     """Upgrade by total risk removed. Each windowed deployment+package with an open exposure that
     a newer release closes is a candidate. Its target is the newer release that removes the most
     weight: the open exposures it closes minus the exposures it would open (advisories whose
-    ranges contain it), each credited with its weight over the coming days. Candidates are taken
-    by that value, highest first; any closable candidate left once value runs out still gets an
-    upgrade while slots remain (rule 4)."""
+    ranges contain it), each credited with its weight over the coming days; the newest such
+    release on a tie. Candidates are taken by that value, highest first; any closable candidate
+    left once value runs out still gets an upgrade while slots remain (rule 4).
+
+    The target search runs over blocks of releases (see _PackageView) rather than every release:
+    for a candidate with open advisories O, upgrading to block b is worth
+        sum(c_a for a in O) - fresh_sum[b] - sum(c_a - f_a for a in O if b inside a)
+    which is constant between the interval ends of O's advisories, so each such piece needs only
+    its block with the least fresh_sum."""
     weekday = day % 7
     by_package: dict = {}
     for advisory_id in sorted(advisories):
@@ -155,15 +261,7 @@ def improved_policy(day, slots, deployments, advisories, exposures, releases) ->
                 e["package"] not in deployment["packages"] or e["advisory_id"] not in advisories:
             continue
         pairs.setdefault((e["deployment_id"], e["package"]), []).append(e)
-    containing: dict = {}      # (package, version) -> frozenset of advisory ids containing it
     fresh: dict = {}           # advisory id -> credit of an exposure opened today
-
-    def contains(package, version):
-        key = (package, version)
-        if key not in containing:
-            containing[key] = frozenset(a for a in by_package.get(package, ())
-                                        if inside(version, advisories[a]["ranges"]))
-        return containing[key]
 
     def fresh_credit(advisory_id):
         if advisory_id not in fresh:
@@ -172,25 +270,54 @@ def improved_policy(day, slots, deployments, advisories, exposures, releases) ->
                                         day + days_to_fix(a["severity"]), day, HORIZON)
         return fresh[advisory_id]
 
+    views: dict = {}
+    open_credit: dict = {}     # (advisory id, fix_by) -> credit of an open exposure
     ranked = []
     for (deployment_id, package), held in pairs.items():
         deployment = deployments[deployment_id]
         running = deployment["packages"][package]
-        open_credit = {}
+        if package not in views:
+            views[package] = _PackageView(releases.get(package, ()),
+                                          by_package.get(package, ()), advisories, fresh_credit)
+        view = views[package]
+        count = len(view.reps)
+        start = bisect_right(view.reps, running)
+        if start >= count:
+            continue
+        total, opened = 0, len(held)
+        events = []                # (block, change of correction, change of containing count)
+        intervals = view.intervals
         for e in held:
-            a = advisories[e["advisory_id"]]
-            open_credit[e["advisory_id"]] = credit(a["severity"], a["likelihood"],
-                                                   a["exploited_day"], e["fix_by"], day, HORIZON)
+            advisory_id = e["advisory_id"]
+            key = (advisory_id, e["fix_by"])
+            c = open_credit.get(key)
+            if c is None:
+                a = advisories[advisory_id]
+                c = open_credit[key] = credit(a["severity"], a["likelihood"],
+                                              a["exploited_day"], e["fix_by"], day, HORIZON)
+            total += c
+            correction = c - fresh_credit(advisory_id)
+            for lo, hi in intervals[advisory_id]:
+                if hi <= start:
+                    continue
+                events.append((lo if lo > start else start, correction, 1))
+                events.append((hi, -correction, -1))
+        events.sort()
         best = None
-        for target in newer(releases, package, running):
-            inside_target = contains(package, target)
-            closed = [a for a in open_credit if a not in inside_target]
-            if not closed:
-                continue
-            value = sum(open_credit[a] for a in closed) - \
-                sum(fresh_credit(a) for a in inside_target if a not in open_credit)
-            if best is None or value > best[0] or (value == best[0] and PREFER_NEWEST):
-                best = (value, target)
+        correction_now = contained = 0
+        x, i, n = start, 0, len(events)
+        while x < count:
+            while i < n and events[i][0] == x:
+                correction_now += events[i][1]
+                contained += events[i][2]
+                i += 1
+            y = events[i][0] if i < n else count
+            if contained < opened:         # closes at least one open exposure
+                b = view.argmin(x, y - 1)
+                value = total - view.fresh_sum[b] - correction_now
+                if best is None or value >= best[0]:
+                    best = (value, view.reps[b])
+            x = y
         if best is None:
             continue
         value = best[0] * deployment["criticality"]
