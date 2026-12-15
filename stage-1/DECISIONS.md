@@ -57,3 +57,8 @@ Owner: lead. Later entries may be added by any seat via the lead.
   one over the 64 MiB cap, invalid UTF-8, invalid JSON) is a malformed body:
   `422 validation_failed`, never `400`. The token and permission checks still come first
   where the request line and headers allow it. Reason: §4 names 422 for a malformed body.
+- **D16 — token history and reset.** `409 token_taken` covers tokens held or held before
+  *since the last reset or import*. A reset "replaces all state" and leaves no rotated tokens
+  (L063), so a token rotated in before a reset may be given out again afterwards (`200`).
+  An import likewise replaces the token history with the exported one. Reason: the reset
+  replaces all state, and suites that reset between cases reuse the same new-token values.
