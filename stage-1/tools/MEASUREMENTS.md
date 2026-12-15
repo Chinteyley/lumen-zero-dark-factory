@@ -67,7 +67,7 @@ The service and the model give identical losses for both policies on every seed,
 was clean on all of them. The slowest response the simulator saw from the service was 0.166 s.
 
 The model on fresh seeds 106–110 gave a change of -53.1% (worst seed -46.1%). Across seeds 101–110
-the mean change is -50.6%.
+the mean change is -50.5%.
 
 ## Containers (`tools/measure_loss.py --docker`)
 
