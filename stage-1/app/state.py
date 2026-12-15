@@ -94,11 +94,19 @@ class State:  # pylint: disable=too-many-instance-attributes
         self.advisories = {}        # advisory_id -> record (parsed ranges kept alongside)
         self.by_package = {}        # package -> [advisory_id]
         self.runners = {}           # package -> {deployment_id running it}
-        self.exposures = {}         # (deployment_id, advisory_id) -> {opened_day, fix_by}
+        # (deployment_id, advisory_id) -> {deployment_id, advisory_id, package, opened_day,
+        # fix_by}: exactly the planner's exposure shape. A record is never changed once made,
+        # so the planner reads these dicts directly instead of copies.
+        self.exposures = {}
         self.held = {d: set() for d in self.deployments}   # deployment -> {advisory_id}
         self.plans = {}             # day -> plan record
         self.highest = 0            # the highest accepted day (spec §3)
         self._order = None          # sorted exposure keys, rebuilt after a change
+        # The planner's read-only views (decision D10 interface), cached between plans and
+        # dropped for the one deployment, advisory or package a write touches.
+        self._view_deployments = {}
+        self._view_advisories = {}
+        self._view_releases = {}
 
     # --- callers -------------------------------------------------------------------------
 
@@ -178,9 +186,11 @@ class State:  # pylint: disable=too-many-instance-attributes
     # --- exposures (spec §1 rule 2, §9) --------------------------------------------------
 
     def _open(self, deployment_id, advisory_id, day):
-        severity = self.advisories[advisory_id]["severity"]
-        self.exposures[(deployment_id, advisory_id)] = {"opened_day": day,
-                                                         "fix_by": fix_by(day, severity)}
+        advisory = self.advisories[advisory_id]
+        self.exposures[(deployment_id, advisory_id)] = {
+            "deployment_id": deployment_id, "advisory_id": advisory_id,
+            "package": advisory["package"], "opened_day": day,
+            "fix_by": fix_by(day, advisory["severity"])}
         self.held[deployment_id].add(advisory_id)
         self._order = None
 
@@ -220,6 +230,7 @@ class State:  # pylint: disable=too-many-instance-attributes
             raise Refusal(409, "already_released", f"{package} {body['version']} is released")
         self.released.add((package, parsed))
         bisect.insort(self.releases.setdefault(package, []), parsed)
+        self._view_releases.pop(package, None)
         return 201, {"release": {"package": package, "version": body["version"],
                                  "day": body["day"]}}
 
@@ -249,6 +260,7 @@ class State:  # pylint: disable=too-many-instance-attributes
         if advisory["exploited_day"] is not None:
             raise Refusal(409, "already_exploited", f"advisory {advisory_id} is flagged")
         advisory["exploited_day"] = body["day"]
+        self._view_advisories.pop(advisory_id, None)
         return 200, {"advisory": self.advisory_record(advisory_id)}
 
     def scan(self, deployment_id, body):
@@ -268,6 +280,7 @@ class State:  # pylint: disable=too-many-instance-attributes
             self.runners.setdefault(package, set()).add(deployment_id)
         deployment["packages"] = running
         deployment["last_scan_day"] = body["day"]
+        self._view_deployments.pop(deployment_id, None)
         self._refresh(deployment_id, body["day"])
         return 200, {"deployment": self.deployment_record(deployment_id)}
 
@@ -280,6 +293,7 @@ class State:  # pylint: disable=too-many-instance-attributes
             deployment["criticality"] = body["criticality"]
         if "windows" in body:
             deployment["windows"] = frozenset(body["windows"])
+        self._view_deployments.pop(deployment_id, None)
         return 200, {"deployment": self.deployment_record(deployment_id)}
 
     def new_token(self, body):
@@ -317,21 +331,35 @@ class State:  # pylint: disable=too-many-instance-attributes
     # --- the planner seam (decision D10) ---------------------------------------------------
 
     def planner_inputs(self):
-        """Fresh plain-data copies of what the planner reads, in force on the plan's day."""
-        deployments = {d: {"criticality": row["criticality"], "windows": row["windows"],
-                           "packages": dict(row["packages"])}
-                       for d, row in self.deployments.items()}
-        advisories = {a: {"package": row["package"], "ranges": list(row["parsed"]),
-                          "severity": row["severity"], "likelihood": row["likelihood"],
-                          "published_day": row["published_day"],
-                          "exploited_day": row["exploited_day"]}
-                      for a, row in self.advisories.items()}
-        exposures = [{"deployment_id": d, "advisory_id": a,
-                      "package": self.advisories[a]["package"],
-                      "opened_day": e["opened_day"], "fix_by": e["fix_by"]}
-                     for (d, a), e in sorted(self.exposures.items())]
-        releases = {p: list(versions) for p, versions in self.releases.items()}
-        return deployments, advisories, exposures, releases
+        """What the planner reads, in force on the plan's day. Each view is built once and
+        kept until a write touches it; the planner never mutates its inputs (D10), and every
+        dict handed out here is replaced, never changed, when the state moves on."""
+        deployments = {}
+        for deployment_id, row in self.deployments.items():
+            view = self._view_deployments.get(deployment_id)
+            if view is None:
+                view = {"criticality": row["criticality"], "windows": row["windows"],
+                        "packages": dict(row["packages"])}
+                self._view_deployments[deployment_id] = view
+            deployments[deployment_id] = view
+        advisories = {}
+        for advisory_id, row in self.advisories.items():
+            view = self._view_advisories.get(advisory_id)
+            if view is None:
+                view = {"package": row["package"], "ranges": list(row["parsed"]),
+                        "severity": row["severity"], "likelihood": row["likelihood"],
+                        "published_day": row["published_day"],
+                        "exploited_day": row["exploited_day"]}
+                self._view_advisories[advisory_id] = view
+            advisories[advisory_id] = view
+        releases = {}
+        for package, versions in self.releases.items():
+            view = self._view_releases.get(package)
+            if view is None:
+                view = list(versions)
+                self._view_releases[package] = view
+            releases[package] = view
+        return deployments, advisories, list(self.exposures.values()), releases
 
     def check_rule_3(self, day, slots, chosen):
         """Refuse to publish a plan that breaks rule 3 of spec §1 (a planner defect)."""

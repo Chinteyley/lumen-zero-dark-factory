@@ -33,6 +33,10 @@ cd stage-1 && DATA_DIR=/tmp/exposure-data PORT=8080 python3 -m app
 
 ## Tests
 
+The unit tests use pytest (not needed by the image), for example the harness virtualenv:
+
 ```sh
-cd stage-1 && python3 -m unittest discover -s tests -t .
+cd stage-1 && /Users/Shared/dark-factory/starfield-buildathon-2026/.venv/bin/python -m pytest -q tests
 ```
+
+Any Python 3.12+ with `pytest` installed works the same: `python -m pytest -q tests`.
