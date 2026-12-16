@@ -123,7 +123,9 @@ class Model:
                         "exploited": a["exploited_day"] is not None,
                         "overdue": self.day > o["fix_by"],
                         # stage 3 (L411): with no requirements every package is top-level
-                        "via": [name]})
+                        "via": [name],
+                        # stage 4 (L566): no acceptance covers the day read
+                        "accepted_until": None})
         return out
 
     def weight(self, dep, adv, d):

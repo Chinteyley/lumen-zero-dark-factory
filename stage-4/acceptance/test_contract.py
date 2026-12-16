@@ -144,7 +144,8 @@ def test_order_key_reuse_before_stale(w):                             # L055, L1
 def test_order_stale_before_state(w):                                 # L055, L032
     ok(w.release("libz", "1.0.0", 5), 201)
     err(w.release("libz", "1.0.0", 4), 409, "stale_time")                 # not already_released
-    err(w.scan("d1", 4, {"libz": "9.9.9"}), 409, "stale_time")            # not unknown_release
+    # S4 L540: a scan may lag up to 14 days, so day 4 passes the time check (unknown_release)
+    err(w.scan("d1", 4, {"libz": "9.9.9"}), 409, "unknown_release")
     ok(w.advise("A1", day=5), 201)
     err(w.advise("A1", day=4), 409, "stale_time")                         # not already_exists
     ok(w.plan(7, 1), 201)

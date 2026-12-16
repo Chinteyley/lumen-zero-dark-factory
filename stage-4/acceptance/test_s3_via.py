@@ -178,5 +178,5 @@ def test_exposure_record_fields(w):                                     # L411, 
     assert w.exposures() == [{
         "deployment_id": "d3", "advisory_id": "A1", "ecosystem": "plain", "package": "libz",
         "version": "1.0.0", "opened_day": 2, "fix_by": 92, "exploited": False,
-        "overdue": False, "via": ["libz"]}]
+        "overdue": False, "via": ["libz"], "accepted_until": None}]  # S4: L566
     assert w.exposures(w.t1) == w.exposures()

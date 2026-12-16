@@ -39,7 +39,8 @@ def test_advisory_created_echo_and_get(w):                            # L100, L1
     r = ok(w.feed.post("/advisories", body), 201)
     want = {"advisory": {"advisory_id": "A1", "ecosystem": "plain", "package": "libz", "ranges": body["ranges"],
                          "severity": 75, "likelihood": 120, "published_day": 3,
-                         "exploited_day": None}}
+                         "exploited_day": None, "amended_day": None,
+                         "withdrawn_day": None}}  # S4: L511, L512
     assert r == want
     assert ok(w.ops.get("/advisories/A1")) == want
 
@@ -73,9 +74,9 @@ def test_publication_opens_exposures(w):                              # L109, L1
     ex = w.exposures()
     assert ex == [
         {"deployment_id": "d1", "advisory_id": "A1", "ecosystem": "plain", "package": "libz", "version": "1.0.0",
-         "opened_day": 5, "fix_by": 35, "exploited": False, "overdue": False, "via": ["libz"]},  # S3: L411
+         "opened_day": 5, "fix_by": 35, "exploited": False, "overdue": False, "via": ["libz"], "accepted_until": None},  # S3: L411, S4: L566
         {"deployment_id": "d3", "advisory_id": "A1", "ecosystem": "plain", "package": "libz", "version": "1.0.0",
-         "opened_day": 5, "fix_by": 35, "exploited": False, "overdue": False, "via": ["libz"]},  # S3: L411
+         "opened_day": 5, "fix_by": 35, "exploited": False, "overdue": False, "via": ["libz"], "accepted_until": None},  # S3: L411, S4: L566
     ]
 
 
