@@ -123,3 +123,11 @@ Owner: lead. Later entries may be added by any seat via the lead.
   starting policy (−64.05%), lower on 19 of 20 seeds (seed 219 is 0.49% higher). Rules 3 and
   4 (in slots), freezes and yanks are unchanged and audited. The starting policy is untouched.
   Adoption is conditional on the verifier's ACCEPT and a re-gate of the planner-dependent checks.
+- **D29 — dashboard tokens and exact integers.** The page renders every integer of
+  `GET /summary` and `GET /exposures` from its exact JSON text, so days and `fix_by` beyond
+  2^53 display exactly (L297, L303). The page sends the token as typed and never trims it.
+  Known limitation: the Fetch standard strips leading/trailing HTTP whitespace from header
+  values and refuses non-ASCII bytes. A token that begins or ends with whitespace (valid
+  under §4, "non-empty strings") therefore cannot be sent byte-exact from a browser in the
+  `Authorization` header §5 requires, and the page shows `dashboard-error` for it. Trimming
+  could authenticate a different token, so the page does not trim.
