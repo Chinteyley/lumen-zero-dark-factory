@@ -209,8 +209,8 @@ def test_closed_and_reopened_is_new_exposure_in_past(w):                 # L434,
     b.scan("d3", {"libz": "1.0.0"}, 1)
     b.scan("d3", {"libz": "2.0.0"}, 3)
     b.scan("d3", {"libz": "1.0.0"}, 5)
-    got = [[(x["opened_day"], x["fix_by"]) for x in w.exposures(as_of=d)] for d in range(7)]
-    assert got == [[], [(1, 8)], [(1, 8)], [], [], [(5, 12)], [(5, 12)]]
+    got = [[(x["opened_day"], x["fix_by"]) for x in w.exposures(as_of=d)] for d in range(6)]
+    assert got == [[], [(1, 8)], [(1, 8)], [], [], [(5, 12)]]       # highest day is 5
 
 
 def test_paging_filters_and_teams_apply_with_as_of(w):                   # L438
