@@ -40,7 +40,7 @@ def load_reference(rev, variant=None):
     return mod
 
 
-def trial(quarter, policy, diagnose=False):
+def trial(quarter, policy, diagnose=False, *, model=None):
     import world_4
 
     class Trial(world_4.World):
@@ -67,7 +67,8 @@ def trial(quarter, policy, diagnose=False):
             pass  # No read-side benchmarking in this experiment.
 
     matches = {}
-    model = model_loss.Model("improved")
+    if model is None:
+        model = model_loss.Model("improved")
     world = Trial(quarter, model)
     stats = collections.Counter()
     base = {row["package"] for row in quarter["days"][0]["releases"]}

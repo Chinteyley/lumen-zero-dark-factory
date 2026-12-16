@@ -222,13 +222,17 @@ class Model:  # pylint: disable=too-many-instance-attributes
                      for aid, e in sorted(held.items())]
         started = time.perf_counter()
         os.environ["PLANNER_POLICY"] = self.policy
-        upgrades = planner.make_plan(day, slots, deployments, self.advs, exposures,
-                                     self.releases, self.requires)
+        upgrades = self.choose(day, slots, deployments, exposures)
         took = time.perf_counter() - started
         self.plan_seconds += took
         self.slowest = max(self.slowest, took)
         return [{"deployment_id": d, **named(p), "version": self.spelling[p, v]}
                 for d, p, v in upgrades]
+
+    def choose(self, day, slots, deployments, exposures):
+        """Override in policy experiments that need additional request history."""
+        return planner.make_plan(day, slots, deployments, self.advs, exposures,
+                                 self.releases, self.requires)
 
     def via(self, did):
         running = self.deps[did]["packages"]
