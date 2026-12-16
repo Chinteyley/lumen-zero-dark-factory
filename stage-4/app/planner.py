@@ -11,14 +11,14 @@ advisories:  {advisory_id: {"package": (ecosystem, name), "ranges": [(intro or N
                             "severity": int, "likelihood": int, "published_day": int,
                             "exploited_day": int or None}}
 exposures:   the open exposures, [{"deployment_id", "advisory_id", "package", "opened_day",
-                                   "fix_by"}, ...]
+                                   "fix_by", "accepted": bool}, ...]
 releases:    {package: ascending keys of all non-yanked releases}
 
 requires:    {package: {version_key: ((required_package, (lo, hi)), ...)}} including yanks
 
 Every policy respects simultaneous upgrades. A move must satisfy every dependency
 incident to a changed package. If slots remain, no further set of upgrades of one
-deployment may close an open exposure within the budget.
+deployment may close an unaccepted open exposure within the budget.
 
 `PLANNER_POLICY=starting` selects the starting policy of spec §14 exactly (the baseline);
 anything else selects the improved policy. Inputs are never mutated; output is deterministic.
@@ -106,6 +106,8 @@ def starting_policy(day, slots, deployments, advisories, exposures, releases, re
             key = (a["package"], tuple(a["ranges"]))
             group[aid] = equivalents.setdefault(key, len(equivalents))
     for e in exposures:
+        if e.get("accepted"):
+            continue
         deployment_id, advisory_id, package = e["deployment_id"], e["advisory_id"], e["package"]
         deployment = deployments.get(deployment_id)
         if deployment is None or deployment.get("frozen") or weekday not in deployment["windows"]:
@@ -327,6 +329,11 @@ def improved_policy(day, slots, deployments, advisories, exposures, releases, re
     open_credit: dict = {}     # (advisory id, fix_by) -> credit of an open exposure
     ranked = []
     for (deployment_id, package), held in pairs.items():
+        # Only unaccepted exposures can require a move. Keep accepted ones
+        # in the sweep so that retaining one doesn't incur fresh risk.
+        opened = sum(1 for e in held if not e.get("accepted"))
+        if not opened:
+            continue
         deployment = deployments[deployment_id]
         running = deployment["packages"][package]
         if package not in views:
@@ -337,13 +344,14 @@ def improved_policy(day, slots, deployments, advisories, exposures, releases, re
         start = bisect_right(view.reps, running)
         if start >= count:
             continue
-        total, opened = 0, len(held)
+        total = 0
         events = []                # (block, change of correction, change of containing count)
         intervals = view.intervals
         for e in held:
             advisory_id = e["advisory_id"]
             key = (advisory_id, e["fix_by"])
-            c = open_credit.get(key)
+            counted = 0 if e.get("accepted") else 1
+            c = open_credit.get(key) if counted else 0
             if c is None:
                 a = advisories[advisory_id]
                 c = open_credit[key] = credit(a["severity"], a["likelihood"],
@@ -353,8 +361,8 @@ def improved_policy(day, slots, deployments, advisories, exposures, releases, re
             for lo, hi in intervals[advisory_id]:
                 if hi <= start:
                     continue
-                events.append((lo if lo > start else start, correction, 1))
-                events.append((hi, -correction, -1))
+                events.append((lo if lo > start else start, correction, counted))
+                events.append((hi, -correction, -counted))
         events.sort()
         best = None
         correction_now = contained = 0
@@ -687,7 +695,7 @@ def allocate_sets(day, ranked, deployments, advisories, pairs, plan):
 
     def closers(did, p, current, preferred):
         yield preferred
-        held = pairs[did, p]
+        held = [e for e in pairs[did, p] if not e.get("accepted")]
         for v in reversed(newer(plan.releases, p, current)):
             if v != preferred and any(not inside(v, advisories[e["advisory_id"]]["ranges"])
                                       for e in held):

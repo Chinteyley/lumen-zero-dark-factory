@@ -5,7 +5,7 @@ package, so they may bunch into a few packages. Each case calls the policies dir
 slots=1000, checks that the inputs are not mutated, and checks that the improved plan does not
 depend on the order of the exposures.
 
-    python stage-3/tools/stress_planner.py
+    python stage-4/tools/stress_planner.py
 """
 from __future__ import annotations
 

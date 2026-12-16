@@ -1,6 +1,6 @@
 """Compare improved-policy variants on many seeds in the in-process model (tools/model_loss.py).
 
-    python stage-3/tools/sweep.py --seeds 1-8 --variants "H=1" "H=30" "H=30,GAP=1"
+    python stage-4/tools/sweep.py --seeds 1-8 --variants "H=1" "H=30" "H=30,GAP=1"
 
 A variant sets planner module parameters: SUM (AGGREGATE), H (HORIZON), GAP (GAP_POWER),
 B (percentage points per extra day until the next window), E (likelihood percentage).
@@ -40,7 +40,7 @@ def parse(variant: str) -> dict:
 def run(job):
     seed, variant, size, sim, audit, profile = job
     sys.path.insert(0, sim)
-    import world_3
+    import world_4
     import world_2  # pylint: disable=import-outside-toplevel
     from app import planner  # pylint: disable=import-outside-toplevel
     # worker processes are reused: restore every parameter before applying this variant
@@ -53,9 +53,9 @@ def run(job):
     params = parse(variant)
     for k, val in params.items():
         setattr(planner, k, val)
-    sizes = world_3.largest(profile) if size == "largest" else {}
+    sizes = world_4.largest(profile) if size == "largest" else {}
     model = model_loss.Model("starting" if variant == "starting" else "improved")
-    world = world_3.World(world_3.make_quarter(seed, profile=profile, **sizes), model, 3)
+    world = world_4.World(world_4.make_quarter(seed, profile=profile, **sizes), model)
     world.play()
     if audit:
         world_2.audit(world)
@@ -66,7 +66,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--seeds", default="1-8")
     parser.add_argument("--variants", nargs="+", default=["SUM=1"])
-    parser.add_argument("--profile", choices=("standard", "shared", "staggered"), default="standard")
+    parser.add_argument("--profile", choices=("standard", "shared", "staggered", "interrupted"), default="standard")
     parser.add_argument("--size", choices=("sample", "largest"), default="sample")
     parser.add_argument("--sim", default=str(model_loss.DEFAULT_SIM))
     parser.add_argument("--audit", action="store_true")
