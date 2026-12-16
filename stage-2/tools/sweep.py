@@ -3,8 +3,8 @@
     python stage-2/tools/sweep.py --seeds 1-8 --variants "H=1" "H=30" "H=30,GAP=1"
 
 A variant sets planner module parameters: SUM (AGGREGATE), H (HORIZON), GAP (GAP_POWER),
-LIK (USE_LIKELIHOOD). S scales shared slot scores as a percentage. The
-reference column is the starting policy (spec §14). Prints per-seed loss, mean and change.
+B (percentage points per extra day until the next window), E (likelihood percentage).
+S scales shared slot scores as a percentage. The reference column is the starting policy (spec §14). Prints per-seed loss, mean and change.
 """
 from __future__ import annotations
 
@@ -19,7 +19,8 @@ TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 import model_loss  # noqa: E402  pylint: disable=wrong-import-position
 
-NAMES = {"SUM": "AGGREGATE", "H": "HORIZON", "GAP": "GAP_POWER", "LIK": "USE_LIKELIHOOD"}
+NAMES = {"SUM": "AGGREGATE", "H": "HORIZON", "GAP": "GAP_POWER", "B": "GAP_BONUS",
+         "E": "LIKELIHOOD_PERCENT"}
 
 
 def parse(variant: str) -> dict:
@@ -28,7 +29,11 @@ def parse(variant: str) -> dict:
     out = {}
     for part in filter(None, variant.split(",")):
         k, val = part.split("=")
-        out[NAMES.get(k, k)] = float(val) if "." in val else int(val)
+        if k == "LIK":  # original all-or-none switch
+            k, val = "E", str(100 * int(val))
+        if k not in NAMES and k != "S":
+            raise ValueError(f"unknown parameter {k}")
+        out[NAMES.get(k, k)] = int(val)
     return out
 
 
