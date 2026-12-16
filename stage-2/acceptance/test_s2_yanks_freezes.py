@@ -19,11 +19,11 @@ def test_yank_answer_names_the_release_as_released(w):              # L260, L261
     ok(w.release("libz", "2.0", eco="heron"), 201)
     y = ok(w.yank("libz", "2.0.0", 9, eco="heron"))
     assert y == {"yank": {"ecosystem": "heron", "package": "libz", "version": "2.0", "day": 9}}
-    ok(w.release("libz", "1.0-0", eco="crane"), 201)
+    ok(w.release("libz", "1.0-0", 9, eco="crane"), 201)
     assert ok(w.yank("libz", "0:1.0", 9, eco="crane"))["yank"]["version"] == "1.0-0"
-    ok(w.release("libz", "1.0.0+b7", eco="wren"), 201)
+    ok(w.release("libz", "1.0.0+b7", 9, eco="wren"), 201)
     assert ok(w.yank("libz", "1.0.0", 9, eco="wren"))["yank"]["version"] == "1.0.0+b7"
-    ok(w.release("libz", "1.0.0"), 201)
+    ok(w.release("libz", "1.0.0", 9), 201)
     assert ok(w.yank("libz", "1.0.0", 9)) == {
         "yank": {"ecosystem": "plain", "package": "libz", "version": "1.0.0", "day": 9}}
     assert w.summary()["day"] == 9                       # a 200 raises the day (L033)
@@ -48,7 +48,7 @@ def test_yank_already_yanked_in_any_spelling(w):                     # L263, D21
     err(w.yank("libz", "2.0", 5, eco="heron"), 409, "already_yanked")
     assert w.summary()["day"] == 1
     # unknown_release before already_yanked? only one applies; other version still yankable
-    ok(w.release("libz", "2.1", eco="heron"), 201)
+    ok(w.release("libz", "2.1", 1, eco="heron"), 201)
     ok(w.yank("libz", "2.1", 1, eco="heron"))
 
 
