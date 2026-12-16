@@ -35,7 +35,7 @@ def main() -> int:
         mine = current(day, slots, *state)
         stats["new"] += time.perf_counter() - started
         started = time.perf_counter()
-        ref = reference_planner.make_plan(day, slots, *state)
+        ref = reference_planner.make_plan(day, slots, *state[:4])
         stats["ref"] += time.perf_counter() - started
         if mine != ref:
             raise SystemExit(f"day {day}: plans differ\n mine {mine}\n ref  {ref}")

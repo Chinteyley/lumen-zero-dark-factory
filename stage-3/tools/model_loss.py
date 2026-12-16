@@ -1,11 +1,11 @@
 """An in-process model of the service, for fast planner experiments only.
 
-It answers exactly the requests world_2.World makes, with the same semantics as the spec, and
+It answers exactly the requests world_3.World.play makes, with the same semantics as the spec, and
 plans with app/planner.py. It does no validation, authentication or persistence: it is not the
 service and is never shipped. tools/measure_loss.py measures the real containers; this model only
 lets a policy be tried on many seeds in seconds.
 
-    python stage-2/tools/model_loss.py --seeds 1-20 --policies starting,improved
+    python stage-3/tools/model_loss.py --seeds 1-20 --policies starting,improved
 """
 from __future__ import annotations
 
@@ -61,6 +61,7 @@ class Model:  # pylint: disable=too-many-instance-attributes
                                           "last_scan_day": None}
                      for d in body["deployments"]}
         self.releases = {}
+        self.requires = {}
         self.spelling = {}
         self.scans = {}
         self.freezes = {}
@@ -95,6 +96,10 @@ class Model:  # pylint: disable=too-many-instance-attributes
         if parts == ["releases"]:
             p = pkey(body)
             key = vt(p, body["version"])
+            self.requires.setdefault(p, {})[key] = tuple(
+                ((p[0], r["package"]), (vt(p, r["range"]["introduced"]),
+                                        vt(p, r["range"]["fixed"])))
+                for r in body.get("requires", ()))
             self.spelling[p, key] = body["version"]
             lst = self.releases.setdefault(p, [])
             lst.append(key)
@@ -156,12 +161,27 @@ class Model:  # pylint: disable=too-many-instance-attributes
         started = time.perf_counter()
         os.environ["PLANNER_POLICY"] = self.policy
         upgrades = planner.make_plan(day, slots, deployments, self.advs, exposures,
-                                     self.releases)
+                                     self.releases, self.requires)
         took = time.perf_counter() - started
         self.plan_seconds += took
         self.slowest = max(self.slowest, took)
         return [{"deployment_id": d, **named(p), "version": self.spelling[p, v]}
                 for d, p, v in upgrades]
+
+    def via(self, did):
+        running = self.deps[did]["packages"]
+        edges = {p: {dep for dep, _ in self.requires.get(p, {}).get(v, ()) if dep in running}
+                 for p, v in running.items()}
+        out = {p: [] for p in running}
+        for root in sorted(set(running).difference(*edges.values())):
+            stack, seen = [root], set()
+            while stack:
+                p = stack.pop()
+                if p not in seen:
+                    seen.add(p)
+                    out[p].append(root[1])
+                    stack.extend(edges[p])
+        return out
 
     def get(self, path, token, **params):  # pylint: disable=unused-argument
         self.calls += 1
@@ -169,11 +189,14 @@ class Model:  # pylint: disable=too-many-instance-attributes
         if parts == ["exposures"]:
             rows = []
             for did in sorted(self.open):
+                if not self.open[did]:
+                    continue
+                via = self.via(did)
                 for aid in sorted(self.open[did]):
                     e = self.open[did][aid]
                     a = self.advs[aid]
                     rows.append({"deployment_id": did, "advisory_id": aid,
-                                 **named(e["package"]),
+                                 **named(e["package"]), "via": via[e["package"]],
                                  "version": self.scans[did][e["package"]],
                                  "opened_day": e["opened_day"], "fix_by": e["fix_by"],
                                  "exploited": a["exploited_day"] is not None,
@@ -223,26 +246,29 @@ def main() -> int:
     parser.add_argument("--policies", default="starting,improved")
     parser.add_argument("--size", choices=("sample", "largest"), default="sample")
     parser.add_argument("--sim", default=str(DEFAULT_SIM))
+    parser.add_argument("--profile", choices=("standard", "shared", "staggered"), default="standard")
     parser.add_argument("--no-audit", action="store_true")
     args = parser.parse_args()
     sys.path.insert(0, args.sim)
     import held      # pylint: disable=import-outside-toplevel
     import world_2   # pylint: disable=import-outside-toplevel
 
+    import world_3
+
     policies = args.policies.split(",")
-    sizes = world_2.largest() if args.size == "largest" else {}
+    sizes = world_3.largest(args.profile) if args.size == "largest" else {}
     table = {p: [] for p in policies}
     print("seed  " + "  ".join(f"{p:>12}" for p in policies) + "   score(last vs first)  "
           "slowest plan")
     for seed in seeds(args.seeds):
-        quarter = world_2.make_quarter(seed, **sizes)
+        quarter = world_3.make_quarter(seed, profile=args.profile, **sizes)
         losses, slowest = [], 0.0
         for p in policies:
             model = Model(p)
-            world = world_2.World(quarter, model, 2)
+            world = world_3.World(quarter, model, 3)
             world.play()
             if not args.no_audit:
-                world_2.audit(world)
+                world_2.audit(world)  # current reads only. Historical audit runs over HTTP.
             losses.append(world.result.loss)
             table[p].append(world.result.loss)
             slowest = max(slowest, model.slowest)

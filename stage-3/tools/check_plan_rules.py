@@ -1,4 +1,11 @@
-"""A randomised check of rules 3 and 4 of spec §1 on plain packages.
+"""Check Stage 3 rules 3 and 4 on generated quarters or random plain packages.
+
+    python tools/check_plan_rules.py --model --quarters 20 --seed 301 --jobs 4
+
+The --quarters path uses world_3.World.play, including the oracle's conflict,
+closing-set, slot, freeze and yank checks on every day. It audits current
+reads at the end. The HTTP measurement tool also audits historical reads.
+Without --quarters, the original independent plain-package check follows.
 
 It drives the service only through the spec's API, building random states: deployments with random
 windows and criticality, releases published in random version order, advisories with several
@@ -17,10 +24,10 @@ told the service, computed here independently:
            exposures the checker expects (spec §9) before each plan
 
     # against a running service (reset is called, so never point it at real data):
-    python stage-2/tools/check_plan_rules.py --url http://127.0.0.1:8080 --trials 20
+    python stage-3/tools/check_plan_rules.py --url http://127.0.0.1:8080 --trials 20
 
     # against the in-process model with the planner in this checkout:
-    python stage-2/tools/check_plan_rules.py --model --trials 20
+    python stage-3/tools/check_plan_rules.py --model --trials 20
 
 Exit status 0 when every plan holds, 1 at the first violation (printed with the state it needs).
 """
@@ -319,6 +326,52 @@ class Checker:  # pylint: disable=too-many-instance-attributes
             day += self.rng.choice((1, 1, 1, 2, 3))
 
 
+def quarter_check(job):
+    profile, seed, size, sim = job
+    sys.path.insert(0, sim)
+    import model_loss
+    import world_2
+    import world_3
+
+    sizes = world_3.largest(profile) if size == "largest" else {}
+    quarter = world_3.make_quarter(seed, profile=profile, **sizes)
+    losses, slowest, plans = [], 0, 0
+    for policy in ("starting", "improved"):
+        model = model_loss.Model(policy)
+        world = world_3.World(quarter, model)
+        world.play()
+        world_2.audit(world)
+        losses.append(world.result.loss)
+        slowest = max(slowest, model.slowest)
+        plans += world.day
+    return profile, seed, *losses, slowest, plans
+
+
+def check_quarters(args):
+    from concurrent.futures import ProcessPoolExecutor
+    from statistics import mean
+    import model_loss
+
+    profiles = ("standard", "shared", "staggered")
+    jobs = [(p, seed, args.size, args.sim or str(model_loss.DEFAULT_SIM))
+            for p in profiles for seed in range(args.seed, args.seed + args.quarters)]
+    print("profile seed starting improved change slowest", flush=True)
+    with ProcessPoolExecutor(args.jobs) as pool:
+        results = []
+        for row in pool.map(quarter_check, jobs):
+            results.append(row)
+            profile, seed, reference, improved, elapsed, _ = row
+            print(profile, seed, reference, improved, f"{100*(improved/reference-1):+.2f}%",
+                  f"{elapsed*1000:.1f}ms", flush=True)
+    for profile in profiles:
+        rows = [r for r in results if r[0] == profile]
+        ref, new = (mean(r[i] for r in rows) for i in (2, 3))
+        print(f"{profile} mean {ref:.1f} {new:.1f} {100*(new/ref-1):+.2f}%")
+    print(f"ok: {len(jobs)*2} quarters, {sum(r[5] for r in results)} plans checked "
+          f"against Stage 3 rules 3 and 4, slowest {max(r[4] for r in results)*1000:.1f} ms")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     target = parser.add_mutually_exclusive_group(required=True)
@@ -327,7 +380,15 @@ def main() -> int:
     parser.add_argument("--trials", type=int, default=20)
     parser.add_argument("--days", type=int, default=25)
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--quarters", type=int, help="world_3 seeds per profile for both policies")
+    parser.add_argument("--size", choices=("sample", "largest"), default="sample")
+    parser.add_argument("--jobs", type=int, default=1)
+    parser.add_argument("--sim", help="directory containing world_3.py")
     args = parser.parse_args()
+    if args.quarters is not None:
+        if not args.model or args.quarters < 1:
+            parser.error("--quarters requires --model and a positive count")
+        return check_quarters(args)
     service = ModelService() if args.model else Http(args.url)
     plans = short = 0
     for trial in range(args.trials):
