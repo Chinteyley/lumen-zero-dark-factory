@@ -29,7 +29,7 @@ and optionally pass `--sim` pointing to the directory containing `world_3.py`.
 ## Default-size quarters
 
 ```console
-python tools/check_plan_rules.py --model --quarters 20 --seed 301 --jobs 6
+python tools/check_plan_rules.py --model --quarters 20 --seed 301 --jobs 8
 ```
 
 | Seed | Standard start | Default | Change | Shared start | Default | Change | Staggered start | Default | Change |
@@ -56,9 +56,10 @@ python tools/check_plan_rules.py --model --quarters 20 --seed 301 --jobs 6
 | 320 | 225799482 | 80404775 | -64.39% | 288249190 | 91043432 | -68.42% | 282951293 | 80605300 | -71.51% |
 | **Mean** | 185906776.8 | 66405494.0 | −64.28% | 285061273.2 | 72236164.7 | −74.66% | 274493219.7 | 62870853.5 | −77.10% |
 
-The initial check at `32b22de` completed 120 quarters and 10,800 daily plans.
-The longest planner call was 111.9 ms. Subsequent revisions reuse the results
-of equivalent searches and prune branches with blocked companions.
+The revised planner at `bc52d9c` completed 120 quarters and 10,800 daily
+plans with no rule failures. The longest planner call was 258.8 ms while
+eight workers played independent quarters. All 120 loss figures matched
+the initial run at `32b22de` before the dependency search optimizations.
 
 ## Largest generated quarters
 
@@ -67,32 +68,38 @@ python tools/check_plan_rules.py --model --quarters 1 --seed 351 --jobs 3 --size
 ```
 
 The generator selected 300 deployments, 20 teams and 180 days, with package
-and advisory counts adjusted for the extra waves. The run at `c6ac06a` checked
+and advisory counts adjusted for the extra waves. The run at `bc52d9c` checked
 1,080 plans on six quarters.
 
 | Profile | Seed | Starting loss | Default loss | Change | Slowest plan |
 |---|---:|---:|---:|---:|---:|
-| Standard | 351 | 1734773136 | 520128232 | −70.02% | 318.9 ms |
-| Shared | 351 | 1588426664 | 306186418 | −80.72% | 168.2 ms |
-| Staggered | 351 | 1626209343 | 304057555 | −81.30% | 91.1 ms |
+| Standard | 351 | 1734773136 | 520128232 | −70.02% | 363.7 ms |
+| Shared | 351 | 1588426664 | 306186418 | −80.72% | 156.1 ms |
+| Staggered | 351 | 1626209343 | 304057555 | −81.30% | 213.2 ms |
 
 ## HTTP integration
 
 The combined tree `1938389ec2ff14213a6a47eac3168fac6d5d26f1` comes from
 `git merge-tree --write-tree bc52d9c e477072`. The planner and the service
 ran together over loopback HTTP, with a separate temporary state directory
-for each policy. These short checks use 12 deployments, 18 base packages,
-20 base advisories, two teams and ten days. All six `world_3.audit` calls
-passed, including the sampled historical reads.
+for each policy. The default-size checks ran for 90 days on 200 deployments.
+The short checks use 12 deployments, 18 base packages, 20 base advisories,
+two teams and ten days. All twelve `world_3.audit` calls passed, including
+the sampled historical reads. On seed 301 both HTTP losses matched the
+model in each profile.
 
 ```sh
 for p in standard shared staggered; do
+    python tools/measure_loss.py --local --profile "$p" --seeds 301
     python tools/measure_loss.py --local --profile "$p" --seeds 521 --size smoke
 done
 ```
 
 | Profile | Seed | Starting loss | Default loss | Change | Longest request |
 |---|---:|---:|---:|---:|---:|
+| Standard | 301 | 110357993 | 50205284 | −54.5% | 40 ms |
+| Shared | 301 | 226010320 | 45803673 | −79.7% | 51 ms |
+| Staggered | 301 | 227631520 | 46522242 | −79.6% | 44 ms |
 | Standard | 521 | 43107 | 37970 | −11.9% | 1 ms |
 | Shared | 521 | 60928 | 42743 | −29.8% | 1 ms |
 | Staggered | 521 | 47516 | 42975 | −9.6% | 3 ms |
@@ -110,6 +117,22 @@ case runs 30 packages on each of 300 deployments with 3,000 releases, 600
 advisories and 1,000 available slots. Every advisory affects every deployment.
 Ten sets of three packages must move together, making 9,000 upgrades. The
 reference took 91.9 ms and the default took 116.4 ms on that input.
+
+On the combined tree, each HTTP request for that same input returned
+9,000 upgrades. The following command resets a local test service and runs
+five calls to `POST /plans`. Repeat it once per policy on its own service.
+
+```console
+python tools/time_plan_http.py --url http://127.0.0.1:8080 --plans 5
+```
+
+| Policy | Median | Maximum |
+|---|---:|---:|
+| Starting | 135.2 ms | 135.7 ms |
+| Default | 176.0 ms | 208.7 ms |
+
+These HTTP measurements use local Python processes. The Docker daemon
+was unavailable, so the numbers do not include Docker resource limits.
 
 The chain regression exercises one slot short and an exact fit. Every
 package requires the next one in the chain. Upgrading the last package
