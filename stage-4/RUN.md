@@ -26,37 +26,47 @@ the log is replayed at start-up, so a container restart — even after `docker k
 every answer the service has given. `POST /_test/reset` and `POST /_test/import` rewrite
 the log atomically. To keep state on a named volume, add `-v exposure-data:/data`.
 
-The log also keeps the history that reads of the past (`as_of` on `GET /exposures`,
-`GET /summary` and `GET /deployments/{id}`) are answered from, so they survive a restart too.
+## History and migration
 
-To migrate from stage 2 (or stage 1), start stage 3 with a separate data directory or
-volume. Transfer the JSON returned by the earlier service's `GET /_test/export` to stage 3
-`POST /_test/import`. A successful import returns 204 and replaces the destination state.
-Imported releases require nothing; stage 1 packages use `plain`, stage 2 packages keep their
-ecosystem. Retrying an earlier key returns the original response exactly as that stage sent
-it (a stage 2 release without `requires`). An earlier stage's document carries no history,
-so after importing one, `as_of` must be at least the highest day the document records.
-Subsequent exports use format version 3, which carries the whole history: a stage 3 export
-imported into another stage 3 service answers every `as_of` the same. Treat exports as
-sensitive because they include token history.
+Use `as_of` on `GET /exposures`, `GET /summary` or `GET /deployments/{id}` to read
+an earlier day. Those answers include later corrections. For the first two endpoints,
+add `known` to use only information available at the end of that day of knowledge.
+For example, `/summary?as_of=8&known=11` includes a scan for day 7 that arrived
+on day 10, but excludes one that arrived on day 12.
+
+To migrate from stages 1, 2 or 3, start stage 4 with a separate data directory or
+volume. POST the JSON from the source's `GET /_test/export` to the destination's
+`/_test/import`. A successful import returns 204 and replaces the destination state.
+Treat exports as sensitive because they include token history.
+
+- Prior keys replay their original responses. Advisories start with no amendments or
+  withdrawals, and the fleet starts with no risk acceptances.
+- After importing an earlier stage, scans and `known` cannot predate its highest
+  accepted day. The usual 14-day limit on late scans also applies.
+- Stage 3 retains its `as_of` history. Stages 1 and 2 set the earliest `as_of` to
+  the imported day. Their releases have no requirements. Stage 1 packages use `plain`.
+- Format 4 exports retain the full history, including these limits and every
+  correction. Restarting the service or importing a format 4 export preserves both
+  `as_of` and `known` reads.
 
 ## Planner
 
-`PLANNER_POLICY=starting` (`docker run -e PLANNER_POLICY=starting ...`) selects the spec §14
-starting policy; by default the improved policy plans.
+The default uses the improved policy. To select the stage 4 starting policy, add
+`-e PLANNER_POLICY=starting` to `docker run`. This policy omits exposures accepted
+on the plan day. Plans leave reported package versions unchanged until a scan arrives.
 
 ## Without Docker (development)
 
 ```sh
-cd stage-3 && DATA_DIR=/tmp/exposure-data PORT=8080 python3 -m app
+cd stage-4 && DATA_DIR=/tmp/exposure-data-s4 PORT=8080 python3 -m app
 ```
 
 ## Tests
 
-The unit tests use pytest (not needed by the image), for example the harness virtualenv:
+Run the unit tests from the repository root in an environment with pytest installed.
 
 ```sh
-cd stage-3 && /Users/Shared/dark-factory/starfield-buildathon-2026/.venv/bin/python -m pytest -q tests
+cd stage-4 && python3 -m pytest -q tests
 ```
 
 Any Python 3.12+ with `pytest` installed works the same: `python -m pytest -q tests`.

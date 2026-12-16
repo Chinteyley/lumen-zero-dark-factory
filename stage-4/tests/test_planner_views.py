@@ -19,15 +19,20 @@ def from_scratch(state, day=0):
                        "packages": dict(row["packages"]),
                        "frozen": any(a <= day <= b for a, b in row["freezes"])}
                    for d, row in state.deployments.items()}
+    from app.state import fix_by
     advisories = {a: {"package": row["package"], "ranges": list(row["parsed"]),
                       "severity": row["severity"], "likelihood": row["likelihood"],
                       "published_day": row["published_day"],
                       "exploited_day": row["exploited_day"]}
-                  for a, row in state.advisories.items()}
+                  for a, row in state.advisories.items() if row["withdrawn_day"] is None}
     exposures = sorted(({"deployment_id": d, "advisory_id": a,
                          "package": state.advisories[a]["package"],
-                         "opened_day": e["opened_day"], "fix_by": e["fix_by"]}
-                        for (d, a), e in state.exposures.items()),
+                         "opened_day": opened,
+                         "fix_by": fix_by(opened, state.advisories[a]["severity"]),
+                         "accepted": any(lo <= day <= hi for lo, hi in
+                                         state.acceptances.get((d, a), ()))}
+                        for d, row in state.deployments.items()
+                        for a, opened in row["history"][-1].opened.items()),
                        key=lambda e: (e["deployment_id"], e["advisory_id"]))
     releases = {p: [x for x in v if (p, x) not in state.yanked]
                 for p, v in state.releases.items()}
@@ -71,6 +76,10 @@ WRITES = [
     lambda c: c.post("/deployments/d1/changes", OPS, {"day": 0, "criticality": 5}),
     lambda c: c.post("/deployments/d2/changes", OPS, {"day": 0, "windows": [1]}),
     lambda c: c.plan(0, 3),
+    lambda c: c.post("/advisories/A1/amendments", FEED, {"day": 0, "severity": 91}),
+    lambda c: c.post("/acceptances", OPS, {"deployment_id": "d2", "advisory_id": "A1",
+                                          "day": 0, "until": 0}),
+    lambda c: c.post("/advisories/A2/withdrawal", FEED, {"day": 0}),
 ]
 
 

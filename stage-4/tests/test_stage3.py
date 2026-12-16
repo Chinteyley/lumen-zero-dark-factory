@@ -127,7 +127,7 @@ def test_requires_survive_export_and_import(c, tmp_path):  # L407 L455
     requires = [need("dep", "1.0.0", None)]
     first = rel(c, "app", "1.0.0", requires=requires, key="r")
     _, document = c.call("GET", "/_test/export")
-    assert document["version"] == 3
+    assert document["version"] == 4
     other = Client(tmp_path / "other")
     assert other.call("POST", "/_test/import", body=document)[0] == 204
     assert rel(other, "app", "1.0.0", requires=requires, key="r") == first
@@ -272,7 +272,7 @@ def row(version, opened, due, exploited, overdue, via):  # pylint: disable=too-m
     """The d1/A1 exposure row."""
     return {"deployment_id": "d1", "advisory_id": "A1", "ecosystem": "plain",
             "package": "libz", "version": version, "opened_day": opened, "fix_by": due,
-            "exploited": exploited, "overdue": overdue, "via": via}
+            "exploited": exploited, "overdue": overdue, "via": via, "accepted_until": None}
 
 
 def at(c, path, day, token=OPS, extra=""):
@@ -445,16 +445,17 @@ def test_as_of_before_any_request_is_day_0(c):  # L430
 
 
 def test_reads_of_the_past_at_volume_stay_fast(c, monkeypatch):  # L444
-    """300 deployments x 30 packages, 600 advisories, 180 days: every read under 1 s."""
+    """20 teams, 300 deployments x 30 packages, 3,000 releases, 600 advisories, 180 days."""
     monkeypatch.setattr(c.service.log, "append", lambda line: None)   # speed: no fsync
     body = fleet_body()
-    body["deployments"] = [{"deployment_id": f"d{i:03}", "team_id": "t1" if i % 2 else "t2",
+    body["teams"] = [{"team_id": f"t{i}", "token": f"team-t{i}"} for i in range(20)]
+    body["deployments"] = [{"deployment_id": f"d{i:03}", "team_id": f"t{i % 20}",
                             "criticality": 1 + i % 5, "windows": [i % 7]} for i in range(300)]
     c.reset(body)
     monkeypatch.setattr(c.service.log, "append", lambda line: None)
     names = [f"p{i:03}" for i in range(100)]
     for name in names:
-        for minor in range(4):
+        for minor in range(30):
             rel(c, name, f"1.{minor}.0", requires=[need(names[0])] if name != names[0] else [])
     for i in range(600):
         advise(c, f"A{i:03}", names[i % 100], day=i * 179 // 600,
@@ -465,11 +466,16 @@ def test_reads_of_the_past_at_volume_stay_fast(c, monkeypatch):  # L444
                 if (d + day) % 3 == 0:
                     c.scan(f"d{d:03}", day=day, **{names[(d + k * 7 + day) % 100]:
                                                    f"1.{(d + day) % 4}.0" for k in range(30)})
+    assert c.post("/advisories/A001/amendments", FEED, {"day": 179, "severity": 99})[0] == 200
+    for d in range(300):
+        assert c.scan(f"d{d:03}", day=165)[0] == 200
     slowest = 0
     for day in range(0, 180, 9):
         for path, token, query in (("/exposures", OPS, "limit=500"), ("/summary", OPS, ""),
                                    ("/deployments/d123", OPS, ""),
-                                   ("/exposures", "team-t1", "limit=500")):
+                                   ("/exposures", "team-t1", "limit=500"),
+                                   ("/exposures", OPS, "limit=500&known=178"),
+                                   ("/summary", OPS, "known=178")):
             start = time.perf_counter()
             status, _ = c.get(path, token, f"as_of={day}" + (f"&{query}" if query else ""))
             slowest = max(slowest, time.perf_counter() - start)
@@ -545,12 +551,12 @@ def test_stage_2_export_imports_and_replays_byte_identical(c, tmp_path):  # L450
     c.post("/deployments/d1/changes", OPS, {"day": 9, "criticality": 1})
     assert at(c, "/summary", 8)[1]["risk"] == 3 * 95 + 3 * 50
     assert at(c, "/summary", 9)[1]["risk"] == 1 * 95 + 1 * 50
-    # restart and a stage 3 round trip keep the floor and the stage 2 replies
+    # restart and a stage 4 round trip keep the floor and the stage 2 replies
     c.restart()
     assert at(c, "/summary", 6)[0] == 422
     replay_all(c)
     _, exported = c.call("GET", "/_test/export")
-    assert exported["version"] == 3
+    assert exported["version"] == 4
     other = Client(tmp_path / "other")
     assert other.call("POST", "/_test/import", body=exported)[0] == 204
     replay_all(other)
