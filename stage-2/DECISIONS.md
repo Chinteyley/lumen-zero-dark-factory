@@ -1,0 +1,118 @@
+# Decisions log (stage 1: D1-D16, stage 2: D17 on)
+
+Ambiguities resolved inside the band, with the reading the spec text most directly supports.
+Owner: lead. Later entries may be added by any seat via the lead.
+
+- **D1 — token body (§5).** The text "names exactly one of `role`, `feed` or `scanner`, and
+  `team_id`" is read as: the body names exactly one of `role` (whose value is `"feed"` or
+  `"scanner"`) and `team_id`, plus `token` (non-empty string) and `day`. Both or neither of
+  `role`/`team_id`, or a `role` other than `feed`/`scanner` (ops cannot be re-tokened), is
+  `422 validation_failed`. The answer echoes the named field: `{"token": {"role": "feed",
+  "day": 0}}` or `{"token": {"team_id": "t1", "day": 12}}`. Reason: the `{"role": "feed"}`
+  form is the only shape consistent with "exactly one of"; the response example shows the
+  named field echoed with the day and no token.
+- **D2 — windows order.** Records return `windows` sorted ascending. Reason: windows are a set
+  (distinct values); a canonical order makes records comparable. Plans use set membership.
+- **D3 — ranges objects.** Both `introduced` and `fixed` keys are required in every range
+  (each may be null); a missing key is a missing field (422), an extra key is an unnamed
+  field (422). A range with both null is valid (covers every version).
+- **D4 — exposure continuity.** An exposure stays the same exposure (same `opened_day`,
+  `fix_by`) while rule 2 keeps holding across scans, even if the version changes to another
+  affected version; `version` always shows what the deployment currently runs. Reason: §9
+  says it closes "on the day it stops holding" and §1.5 says fix-by never changes.
+- **D5 — unknown query parameters on `GET /exposures`** are `422 validation_failed`, by analogy
+  with §4's unnamed-field rule. Repeated query parameters are 422.
+- **D6 — which refusals are stored for retries (§12).** Following the check order of §4, a
+  request is matched against stored keys after token, permission, path ids and body checks.
+  Failures at those earlier stages are not stored (a retry re-evaluates them). Every response
+  produced at or after the key stage — success, `409 stale_time`, and every state refusal — is
+  stored and replayed.
+- **D7 — "same body" (§12)** means the same parsed JSON value (object key order and whitespace
+  ignored). The path is compared exactly.
+- **D8 — exposure opening on the same day.** All state changes on a day apply in request
+  order. An exposure opened and closed by requests with the same `day` simply ends closed;
+  it is not listed and has no weight.
+- **D9 — Implementation stack.** Python 3.12 (standard library preferred, any pinned
+  dependency installed at `docker build` time allowed), in-memory state guarded by one lock,
+  with every accepted state change written durably (fsync) before its response is sent and
+  replayed at start-up. Reason: data volume is small (≤ 300 deployments × 30 packages,
+  600 advisories), the simplest design that meets L025/L027/L029.
+- **D10 — Planner seam.** The plan algorithm lives in its own module owned by the specialist
+  (`app/planner.py`), as a pure function over plain data, so that plan quality can be
+  improved without touching the HTTP core. An environment variable `PLANNER_POLICY=starting`
+  selects the §14 starting policy (used only to measure the baseline loss); the default is
+  the improved policy.
+- **D11 — reset ids.** `team_id` and `deployment_id` in the reset body must match the §3 id
+  pattern, or the reset is `422 validation_failed`. Reason: §3 says ids match that pattern,
+  with no exception for the reset.
+- **D12 — `GET /exposures` precedence.** The `deployment_id` query parameter names a resource
+  the way a path id does, so its `404 not_found` comes before `422` for `limit`/`after`,
+  following the §4 order (path ids before the body).
+- **D13 — methods and paths.** A known path with a method it does not serve is
+  `405 method_not_allowed`; an unknown path is `404 not_found`. The spec does not cover
+  either case.
+- **D14 — `limit` syntax.** Only plain ASCII digits are accepted (no sign, spaces, or
+  leading `+`), value 1–500. Anything else is `422 validation_failed`.
+- **D15 — unreadable bodies.** A body that cannot be read or decoded (a bad Content-Length,
+  one over the 64 MiB cap, invalid UTF-8, invalid JSON) is a malformed body:
+  `422 validation_failed`, never `400`. The token and permission checks still come first
+  where the request line and headers allow it. Reason: §4 names 422 for a malformed body.
+- **D16 — token history and reset.** `409 token_taken` covers tokens held or held before
+  *since the last reset or import*. A reset "replaces all state" and leaves no rotated tokens
+  (L063), so a token rotated in before a reset may be given out again afterwards (`200`).
+  An import likewise replaces the token history with the exported one. Reason: the reset
+  replaces all state, and suites that reset between cases reuse the same new-token values.
+
+## Stage 2
+
+- **D17 — `ecosystem` values.** When present, `ecosystem` must be exactly one of the strings
+  `plain`, `wren`, `heron`, `crane`; `null`, a non-string, or any other spelling (`Plain`,
+  `""`) is `422 validation_failed`. Absent means `plain`. Reason: "Any other value is
+  `422 validation_failed`", and `null` is a value. The same holds for the `ecosystem` query
+  parameter of `GET /exposures` (an empty value is 422 there too: "every ecosystem" is
+  expressed by omitting it).
+- **D18 — `ecosystem` in records.** Every record that names a package (release, advisory,
+  deployment `packages` entry, exposure, plan upgrade, yank) carries `"ecosystem"`, `plain`
+  included, placed beside `package`. Reason: "Every record that names a package carries its
+  ecosystem beside it." Stored responses completed by a stage-1 service are the exception:
+  they are replayed exactly as they were (L282).
+- **D19 — `GET /exposures` precedence.** As D12: an unknown or foreign `deployment_id` is 404
+  before any 422 for `ecosystem`, `limit` or `after`.
+- **D20 — which text a plan writes.** An upgrade's `version` is the release's text as it was
+  released (the first, and only accepted, spelling of that version). Reason: the starting
+  policy says so, "an upgrade as the plan wrote it" leaves it to the plan, and the release
+  text is the only spelling guaranteed to be a released version.
+- **D21 — the same version, everywhere.** "Released" means "the same version as a release":
+  a second release of the same version in another spelling is `409 already_released`; a scan
+  of another spelling of a released version is accepted and recorded in the scan's spelling;
+  a yank of another spelling yanks that release and answers with its released text; a yank of
+  an already-yanked release in any spelling is `409 already_yanked`. A scan listing the same
+  (ecosystem, package) twice is 422; the same name in two ecosystems is two packages.
+- **D22 — freeze check order.** The freeze's `deployment_id` is in the body, so its
+  `404 not_found` (unknown deployment, or another team's to a team) is a state check that
+  comes after the body checks, the repeated-key check and `stale_time`, as for `POST /tokens`'
+  unknown team (L080). Body checks (422): `deployment_id` an id, `from`/`until`/`day`
+  integers ≥ 0 (not bools), `from >= day`, `until >= from`, no other fields. feed and scanner
+  are `403 forbidden`.
+- **D23 — yank check order.** Body (422: ecosystem per D17, package name, version valid in the
+  ecosystem and ≤ 64 characters, day), key, `stale_time`, then state: `409 unknown_release`,
+  then `409 already_yanked`. The answer is `200`.
+- **D24 — freezes and plans.** A plan for day `d` excludes a deployment when `from <= d <= until`
+  for any of its freezes accepted before the plan. A freeze accepted on the plan's own day
+  after the plan was made does not change that plan (plans are immutable records).
+- **D25 — stage-1 import.** The stage-2 service recognises its own stage-1 export format
+  (the document `stage-1/` produces) and converts it: every package `plain`, every stored
+  §12 response replayed byte-for-byte as stored, no yanks or freezes. A document neither
+  service produced is 422 and changes nothing. After such an import, `GET /_test/export`
+  writes the stage-2 format.
+- **D26 — dashboard data.** The page renders client-side: on `dashboard-open`/`refresh` it
+  calls `GET /summary` and `GET /exposures?limit=50[&ecosystem=…]` on the same origin with
+  `Authorization: Bearer <token>`. Any non-200 (401 or 403: a token that is not the ops token)
+  shows `dashboard-error` and hides every `summary-*`/`exposure-*` element. Changing
+  `exposures-ecosystem` after a successful open reads the exposures again with the filter.
+  `GET /dashboard` answers `200 text/html; charset=utf-8`.
+- **D27 — starting policy, slots.** The stage-2 starting policy walks the whole ranked list
+  (it no longer stops at `slots` upgrades): for each exposure whose deployment+package has no
+  upgrade yet, it takes the oldest non-yanked released version newer than the running one,
+  outside every range of the advisory, whose addition keeps the plan within `slots` slots
+  (a version that joins an existing slot always fits); if none, it passes the exposure over.
