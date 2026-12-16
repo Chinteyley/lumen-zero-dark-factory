@@ -24,8 +24,8 @@ def run_checker(trials=12):
         check_plan_rules.Checker(service, random.Random(f"mut:{trial}"), 20).run()
 
 
-def outside_windows(day, slots, deployments, advisories, exposures, releases):
-    plan = REAL(day, slots, deployments, advisories, exposures, releases)
+def outside_windows(day, slots, deployments, advisories, exposures, releases, requires):
+    plan = REAL(day, slots, deployments, advisories, exposures, releases, requires)
     for did, d in sorted(deployments.items()):
         if day % 7 not in d["windows"]:
             for package, running in sorted(d["packages"].items()):
@@ -35,26 +35,26 @@ def outside_windows(day, slots, deployments, advisories, exposures, releases):
     return plan
 
 
-def not_newer(day, slots, deployments, advisories, exposures, releases):
-    plan = REAL(day, slots, deployments, advisories, exposures, releases)
+def not_newer(day, slots, deployments, advisories, exposures, releases, requires):
+    plan = REAL(day, slots, deployments, advisories, exposures, releases, requires)
     return [(d, p, deployments[d]["packages"][p]) for d, p, _ in plan]
 
 
-def twice(day, slots, deployments, advisories, exposures, releases):
-    plan = REAL(day, slots, deployments, advisories, exposures, releases)
+def twice(day, slots, deployments, advisories, exposures, releases, requires):
+    plan = REAL(day, slots, deployments, advisories, exposures, releases, requires)
     return plan + plan[:1] if plan and slots > len(plan) else plan
 
 
-def over_slots(day, slots, deployments, advisories, exposures, releases):
-    return REAL(day, slots + 1, deployments, advisories, exposures, releases)
+def over_slots(day, slots, deployments, advisories, exposures, releases, requires):
+    return REAL(day, slots + 1, deployments, advisories, exposures, releases, requires)
 
 
-def short_fill(day, slots, deployments, advisories, exposures, releases):
-    return REAL(day, slots, deployments, advisories, exposures, releases)[:-1]
+def short_fill(day, slots, deployments, advisories, exposures, releases, requires):
+    return REAL(day, slots, deployments, advisories, exposures, releases, requires)[:-1]
 
 
-def not_run(day, slots, deployments, advisories, exposures, releases):
-    plan = REAL(day, slots, deployments, advisories, exposures, releases)
+def not_run(day, slots, deployments, advisories, exposures, releases, requires):
+    plan = REAL(day, slots, deployments, advisories, exposures, releases, requires)
     for did, d in sorted(deployments.items()):
         if day % 7 in d["windows"]:
             for package, versions in sorted(releases.items()):
