@@ -257,3 +257,15 @@ Owner: lead. Later entries may be added by any seat via the lead.
   0.851% staggered and 5.269% interrupted (2.984% pooled), after wins on seeds 611-613.
   9,000 plans passed the rule checks; the slowest took 168.1 ms. The verifier must confirm it
   before the merge.
+- **D51 — the reply to a late scan.** The `200 {"deployment": {...}}` reply to a scan shows the
+  deployment as it is now (§8): what its latest scan by moment order reports. After a late
+  scan that is still the later scan's packages, and `last_scan_day` is the highest scan day
+  (L542, L543). Raised by the verifier.
+- **D52 — the late-scan window after a stage-4 import.** A stage-4 document restores the
+  exporting service exactly (§13), so scans may still go up to 14 days below its highest day.
+  Only a stage-1, stage-2 or stage-3 document sets a floor (L594, D34). Raised by the verifier.
+- **D53 — closing and reopening on the same day.** When one moment closes an exposure and a
+  later moment of the same day makes rule 2 hold again (such as two amendments, or an
+  amendment and a scan), the second is a new exposure with `opened_day` that day (L132, L534).
+  The first is not open at the end of the day (D8). world_4's `moment` derives it the same
+  way. Raised by the verifier.
