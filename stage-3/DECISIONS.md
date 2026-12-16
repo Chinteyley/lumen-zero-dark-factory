@@ -169,3 +169,12 @@ Owner: lead. Later entries may be added by any seat via the lead.
   over every release, yanked ones included, `package` being `(ecosystem, name)`. The core
   also re-checks the new rule 3 clauses before publishing a plan (defect guard, as
   `check_rule_3`).
+- **D37 — Stage 3 starting policy walk and set tie-break.** A walk goes through the whole
+  ranked list (as in stage 2, "the walk goes on to the end of the list"), adding each upgrade
+  rule 3 allows; when the walk added at least one upgrade, the list is rebuilt and walked
+  again from the top. Only a walk that adds nothing goes to the set step (L474). Among sets of
+  the fewest upgrades that close the first such exposure, the one found first is taken: the
+  exposure's package versions oldest first, then at each step the lexicographically first
+  package whose requirement is broken, its versions oldest first (specialist proposal,
+  deterministic and independent of release insertion order). The starting policy is only the
+  baseline for measurement; the graded reference loss is the judges' own.
