@@ -1,26 +1,100 @@
-# Stage 2 acceptance — ledger coverage
+# Stage 3 acceptance — ledger coverage
 
-Black-box tests written from `stage-2/LEDGER.md` and `stage-2/DECISIONS.md` (not from the
-sample checks). The stage-1 suite is carried forward with every record that names a package
-expecting `"ecosystem": "plain"` beside it (D18); `model.py` is the stage-2 model (ecosystems,
-slots, yanks, freezes, starting policy) and `versions.py` the four-ecosystem version oracle
-(cross-checked pair by pair against the simulator's order: 0 differences).
+Black-box tests written from `stage-3/LEDGER.md` (L400-L477) and `stage-3/DECISIONS.md`
+(D30-D36), not from the sample checks or the code. The stage-1 and stage-2 suites are carried
+forward (their coverage tables follow the Stage 3 table) with two stage-3 changes to their
+expectations, each marked `# S3:` in the code: every release record carries `"requires": []`
+(L407) and every exposure row `"via": [<its package>]` (L411; with no requirements every package
+is top-level). `model.py` (stage 2) adds that `via`; `model3.py` is the stage-3 model:
+requirements (D31 same-version lookup, yanked releases included), `via` (D32), rule 3's
+requirement clauses and the replaced rule 4 as a set search (L420-L423), and the end-of-day
+history every `as_of` reads (D35).
 
-Abbreviations: `C` = test_contract.py, `D` = test_domain.py, `P` = test_plans.py, `R` =
-test_retries.py, `T` = test_transfer_model.py, `K` = test_concurrency_durability.py, `V` =
-test_volume.py; stage 2: `SV` = test_s2_versions.py, `SE` = test_s2_ecosystems.py, `SP` =
-test_s2_plans.py, `SY` = test_s2_yanks_freezes.py, `ST` = test_s2_transfer.py, `SR` =
-test_s2_random.py, `SD` = test_s2_dashboard.py. `[restart]` tests run only through `run.sh`
-(RESTART_CMD = `docker restart --signal KILL`); `V` needs `ACCEPT_VOLUME=1`; `[stage1]` needs
-STAGE1_URL (run.sh starts `<repo>/stage-1` unless `ACCEPT_STAGE1=0`); `[starting]` needs
-`DOCKER_ENV=PLANNER_POLICY=starting` (sets `ACCEPT_STARTING=1`); `SD` uses Playwright
-Chromium from the harness venv.
+Stage 3 files: `S3Q` = test_s3_requires.py, `S3V` = test_s3_via.py, `S3P` = test_s3_plans.py,
+`S3A` = test_s3_as_of.py, `S3T` = test_s3_transfer.py, `S3R` = test_s3_random.py (6 seeds),
+`S3W` = test_s3_world3.py (the judges' simulator `world_3` over HTTP: play + `audit(days="all")`
+for each profile `standard`, `shared`, `staggered`; `WORLD_SEEDS`, `ACCEPT_WORLD=0` skips).
+`[stage2]` needs STAGE2_URL (run.sh builds and starts `<repo>/stage-2` unless `ACCEPT_STAGE2=0`);
+`[compare]` needs STARTING_URL (run.sh `ACCEPT_COMPARE=1` starts the same image with
+`PLANNER_POLICY=starting`).
 
-How to run: `stage-2/acceptance/run.sh <repo-root>` (builds `stage-2/Dockerfile`, starts it
-with `--cpus 2 --memory 3g -e PORT=8080`, starts stage-1 for the import tests, runs
-everything). Starting policy: `DOCKER_ENV=PLANNER_POLICY=starting stage-2/acceptance/run.sh
-<repo-root> test_s2_plans.py test_s2_random.py`. Against a running service:
-`BASE_URL=http://127.0.0.1:<port> STAGE1_URL=... .venv/bin/python -m pytest stage-2/acceptance`.
+How to run: `stage-3/acceptance/run.sh <repo-root>` (builds `stage-3/Dockerfile`, starts it with
+`--cpus 2 --memory 3g -e PORT=8080`, starts stage-1 and stage-2 exporters, runs everything).
+Starting policy: `DOCKER_ENV=PLANNER_POLICY=starting stage-3/acceptance/run.sh <repo-root>
+test_s3_plans.py test_s3_random.py test_s2_plans.py`. Loss comparison: `ACCEPT_COMPARE=1
+stage-3/acceptance/run.sh <repo-root> test_s3_world3.py`.
+
+## Stage 3 lines
+
+| Line | Covered by |
+|---|---|
+| L400 | S3Q::test_ten_requirements_accepted, ::test_explicit_empty_requires, ::test_bad_requires_422 (null, object, string, int, bool, eleven entries) |
+| L401 | S3Q::test_bad_requires_422 (entry not an object, missing package/range, `ecosystem` or other field, bad names), ::test_required_name_known_only_in_another_ecosystem_is_accepted, S3V::test_requirements_stay_in_the_ecosystem_names_only, ::test_crane_requirement_to_plain_name_does_not_cross |
+| L402 | S3Q::test_without_requires_record_shows_empty_list |
+| L403 | S3Q::test_bad_requires_422 (range null/list/missing key/extra key, bad bound, int bound, introduced newer/equal), ::test_bounds_in_the_release_ecosystem (8: other ecosystem's text, same version written differently, crane `~` order), ::test_bound_length_64_ok_65_rejected, ::test_same_version_other_spelling_ok_when_ordered |
+| L404 | S3Q::test_bad_requires_422[own-name], ::test_own_name_other_package_case |
+| L405 | S3Q::test_bad_requires_422[repeated, repeated-apart] |
+| L406 | S3Q::test_unknown_required_package_is_accepted, ::test_required_name_known_only_in_another_ecosystem_is_accepted |
+| L407 | S3Q::test_requires_record_in_request_order_as_written, ::test_heron_bounds_kept_as_written, ::test_replay_shows_requires, ::test_same_version_other_requires_already_released; D30 order: ::test_bad_requires_before_already_released, ::test_bad_requires_before_stale_time, ::test_bad_requires_before_key_reuse, ::test_bad_requires_not_stored, ::test_token_and_permission_before_requires; S3R (every release record); carried release records (`# S3:`) |
+| L408 | S3V::test_requirement_of_other_version_does_not_count, ::test_same_version_other_spelling_uses_release_requirements (D31), ::test_yanked_release_requirements_still_count (D31), S3P::test_yanked_running_release_still_constrains, ::test_worked_example_heron_spellings |
+| L409 | S3P::test_target_requirement_on_package_not_run_fails (not run → does not hold), ::test_target_requirement_already_holding, ::test_dependant_range_picks_the_version_it_allows |
+| L410 | S3V::test_requirement_that_does_not_hold_still_links (D32), ::test_edges_only_between_packages_run, ::test_chain_is_transitive |
+| L411 | S3V::test_exposure_record_fields, ::test_every_caller_and_filter_sees_via (ops, teams, deployment_id, ecosystem, limit), S3A (every `as_of` row), S3R, S3W audit, carried rows (`# S3:`) |
+| L412 | S3V::test_chain_is_transitive, ::test_diamond_names_each_top_once_in_string_order, ::test_edges_only_between_packages_run, ::test_self_cycle_impossible_but_cycle_below_top |
+| L413 | S3V::test_no_requirements_package_is_its_own_top, ::test_self_cycle_impossible_but_cycle_below_top (`lone`, `top`), ::test_chain_is_transitive (A3 on app) |
+| L414 | S3V::test_diamond_names_each_top_once_in_string_order (`a10` before `a2`, no repeats), ::test_requirements_stay_in_the_ecosystem_names_only (names without ecosystem) |
+| L415 | S3V::test_cycle_without_top_is_empty |
+| L416 | S3V::test_rescan_recomputes_via_exposure_continues, S3A::test_story_explicit_points (via at day 1 vs 3) |
+| L420 | S3P::test_target_requirement_on_package_not_run_fails, ::test_target_requirement_needs_second_upgrade, ::test_target_requirement_already_holding, Model3.check_plan (S3P, S3R), S3W (world_3 `conflict` every day) |
+| L421 | S3P::test_libz_alone_breaks_dependant, ::test_dependant_range_picks_the_version_it_allows, ::test_dependant_that_is_not_run_does_not_constrain, ::test_requirement_checked_per_deployment, ::test_yanked_running_release_still_constrains, Model3.check_plan |
+| L422 | S3P::test_worked_example_three_slots_closes, ::test_cycle_upgrades_together, ::test_target_requirement_needs_second_upgrade |
+| L423 | S3P::test_worked_example_* (3+ slots must close; frozen/out of window/yanked → may stay open), ::test_unfixable_bundle_does_not_block_other_work, ::test_worked_example_newer_worker_admits_libz_2, Model3.check_plan rule-4 set search (S3P, S3R), S3W (world_3 `closing` every day) |
+| L424 | S3P::test_worked_example_three_slots_closes (3, 4, 10 slots), ::test_worked_example_two_slots_no_set_fits (0, 1, 2), ::test_worked_example_carried_out_closes, ::test_worked_example_wren_shares_slots_across_deployments, ::test_worked_example_wren_two_slots_empty, ::test_worked_example_heron_spellings |
+| L425 | S3P::test_libz_alone_breaks_dependant, ::test_worked_example_two_slots_no_set_fits, S3T::test_stage3_round_trip_keeps_requirements |
+| L426 | S3P::test_broken_requirement_between_unmoved_packages_ignored, S3R (scans that break requirements) |
+| L430 | S3A::test_as_of_zero_and_highest_ok, ::test_fresh_reset_only_day_zero, ::test_reset_clears_history |
+| L431 | S3A::test_bad_as_of_422 (15 values x 3 endpoints: sign, empty, spaces, decimal, exponent, letters, hex, non-ASCII digits, `true`, huge, above highest), ::test_repeated_as_of_422, ::test_refused_higher_day_does_not_raise_limit |
+| L432 | S3A::test_exposures_order_404_before_as_of (unknown and foreign `deployment_id`), ::test_exposures_bad_limit_after_ecosystem_with_good_as_of, ::test_token_and_permission_before_as_of. Justification for "after `limit`/`after`": both are `422 validation_failed`, so the order is not observable beyond the code; the 404 and 401/403 orders are tested |
+| L433 | S3A::test_every_day_matches_model (days 0-12 with gaps), ::test_same_day_requests_all_count (D35), ::test_gap_day_uses_last_state_with_its_own_day, S3R (every day, 6 seeds), S3W audit (every day) |
+| L434 | S3A::test_story_explicit_points (version and via then; opened later absent; closed later present), ::test_closed_and_reopened_is_new_exposure_in_past |
+| L435 | S3A::test_flag_on_as_of_day_counts, ::test_story_explicit_points (days 3/4), ::test_same_day_requests_all_count |
+| L436 | S3A::test_story_explicit_points (as_of 8 = fix_by not overdue, 9 overdue), ::test_gap_day_uses_last_state_with_its_own_day |
+| L437 | S3A::test_criticality_on_the_day, ::test_story_explicit_points (risk on day 9), ::test_gap_day_uses_last_state_with_its_own_day |
+| L438 | S3A::test_paging_filters_and_teams_apply_with_as_of, ::test_rotated_token_reads_the_past, compare_day (teams, ecosystem) |
+| L439 | S3A::test_bad_as_of_422 / ::test_repeated_as_of_422 on `/deployments/d3`, ::test_deployment_path_404_before_as_of, ::test_token_and_permission_before_as_of, ::test_unknown_parameter_422 (D33) |
+| L440 | S3A::test_story_explicit_points (criticality 3→5, windows changed on day 4), compare_day for every deployment and day |
+| L441 | S3A::test_story_explicit_points (`packages` [] and `last_scan_day` null before the first scan; scan spelling as of the day) |
+| L442 | S3A::test_highest_day_equals_current; the carried stage-1/2 suites (unchanged but for `requires`/`via`) |
+| L443 | S3A::test_highest_day_equals_current, S3T::check_stage2_import (as_of = floor == current) |
+| L444 | S3A::test_history_survives_restart [restart], S3T::test_stage3_import_durable [restart]; time: S3W reads every past day through `world_3.Http` with the 1 s limit on 200-deployment quarters (full-volume `as_of` timing is not separately measured: justification, L026 volume is within 1.5x of these quarters) |
+| L450 | S3T::test_stage2_export_imports [stage2], ::test_stage1_import_sets_floor [stage1], carried ST stage-1 import tests |
+| L451 | S3T::check_stage2_import (wren `libz` stays top-level beside wren `api`; replays have no `requires`) |
+| L452 | S3T::check_stage2_import (records, exposures with opened_day/fix_by, stale_time, already_released, already_yanked, already_planned, already_exploited), ::continue_after_floor |
+| L453 | S3T::check_stage2_import (every stored stage-2 response incl. 409s), ::test_stage2_replays_byte_for_byte |
+| L454 | S3T::check_stage2_import (floor-1 and 0 → 422 on all three endpoints, floor == current), ::continue_after_floor, ::test_stage2_import_then_stage3_export_keeps_floor (D34), ::test_stage2_import_durable [restart] |
+| L455 | S3T::test_stage3_round_trip_answers_every_as_of, ::test_stage3_round_trip_keeps_requirements, ::test_stage3_mangled_export_422, ::test_stage3_import_durable [restart]; ::test_stage2_export_mangled_422 |
+| L470 | S3P::test_starting_oldest_version_rule_3_allows [starting], Model3.check_plan on starting plans |
+| L471 | S3P::test_starting_oldest_version_rule_3_allows [starting] |
+| L472 | S3P::test_starting_walk_then_set_for_first_exposure (A1 passed over in the walk) [starting] |
+| L473 | S3P::test_starting_walk_then_set_for_first_exposure [starting] |
+| L474 | S3P::test_starting_walk_then_set_for_first_exposure, ::test_starting_fewest_upgrades_set [starting] |
+| L475 | S3P::test_starting_walk_then_set_for_first_exposure (3 slots: stops with the set not fitting) [starting]. Justification for the unexercised orders: when a walk restarts and which of several equally small sets is taken are not fixed by the text; the tests use scenarios where every reading gives the same plan |
+| L476 | S3W::test_world3_default_beats_starting [compare] (each profile and seed); and at the gate the harness held-quarter score |
+| L477 | S3W::test_world3_play_and_audit (each profile, `audit(world, days="all")`) |
+
+## Stage 3 decisions
+
+| Decision | Covered by |
+|---|---|
+| D30 requires shape and check order | S3Q (all) |
+| D31 same-version release, yanked too | S3V::test_same_version_other_spelling_uses_release_requirements, ::test_yanked_release_requirements_still_count, S3P::test_worked_example_heron_spellings, ::test_yanked_running_release_still_constrains |
+| D32 via edges | S3V::test_requirement_that_does_not_hold_still_links |
+| D33 as_of syntax and order | S3A validation tests |
+| D34 import floor | S3T floor tests |
+| D35 end of day | S3A::test_same_day_requests_all_count, ::test_gap_day_uses_last_state_with_its_own_day |
+| D36 planner seam | Justification: an internal interface; covered by the plan behaviour tests (S3P, S3R, S3W) and reviewed in the diff |
+
+# Stage 1 and 2 lines (carried; tests unchanged but for the `# S3:` record fields)
 
 | Line | Covered by |
 |---|---|

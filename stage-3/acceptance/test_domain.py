@@ -11,7 +11,8 @@ from helpers import err, ok
 
 def test_release_created_and_duplicate(w):                            # L090, L092
     assert ok(w.release("libz", "1.2.0", 0), 201) == {
-        "release": {"ecosystem": "plain", "package": "libz", "version": "1.2.0", "day": 0}}
+        "release": {"ecosystem": "plain", "package": "libz", "version": "1.2.0", "day": 0,
+                    "requires": []}}  # S3: L407
     err(w.release("libz", "1.2.0", 0), 409, "already_released")
     err(w.release("libz", "1.2.0", 3), 409, "already_released")
     ok(w.release("libx", "1.2.0", 3), 201)                       # same version, other package
@@ -72,9 +73,9 @@ def test_publication_opens_exposures(w):                              # L109, L1
     ex = w.exposures()
     assert ex == [
         {"deployment_id": "d1", "advisory_id": "A1", "ecosystem": "plain", "package": "libz", "version": "1.0.0",
-         "opened_day": 5, "fix_by": 35, "exploited": False, "overdue": False},
+         "opened_day": 5, "fix_by": 35, "exploited": False, "overdue": False, "via": ["libz"]},  # S3: L411
         {"deployment_id": "d3", "advisory_id": "A1", "ecosystem": "plain", "package": "libz", "version": "1.0.0",
-         "opened_day": 5, "fix_by": 35, "exploited": False, "overdue": False},
+         "opened_day": 5, "fix_by": 35, "exploited": False, "overdue": False, "via": ["libz"]},  # S3: L411
     ]
 
 

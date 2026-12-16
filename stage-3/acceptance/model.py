@@ -121,7 +121,9 @@ class Model:
                         "version": self.deps[dep]["packages"][a["package"]],
                         "opened_day": o["opened"], "fix_by": o["fix_by"],
                         "exploited": a["exploited_day"] is not None,
-                        "overdue": self.day > o["fix_by"]})
+                        "overdue": self.day > o["fix_by"],
+                        # stage 3 (L411): with no requirements every package is top-level
+                        "via": [name]})
         return out
 
     def weight(self, dep, adv, d):

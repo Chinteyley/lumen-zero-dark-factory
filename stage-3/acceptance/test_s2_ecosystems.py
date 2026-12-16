@@ -43,7 +43,7 @@ def test_absent_ecosystem_means_plain(w):                            # L202
 def test_records_carry_ecosystem_beside_package(w):                 # L205, D18
     r = ok(w.release("libz", "2.0", eco="heron"), 201)
     assert r == {"release": {"ecosystem": "heron", "package": "libz", "version": "2.0",
-                             "day": 0}}
+                             "day": 0, "requires": []}}  # S3: L407
     ok(w.release("libz", "1.9", eco="heron"), 201)
     rng = [{"introduced": None, "fixed": "2.0"}]
     want = {"advisory": {"advisory_id": "A1", "ecosystem": "heron", "package": "libz",
@@ -59,7 +59,7 @@ def test_records_carry_ecosystem_beside_package(w):                 # L205, D18
     ex = w.exposures()
     assert ex == [{"deployment_id": "d3", "advisory_id": "A1", "ecosystem": "heron",
                    "package": "libz", "version": "1.9", "opened_day": 1, "fix_by": 8,
-                   "exploited": True, "overdue": False}]
+                   "exploited": True, "overdue": False, "via": ["libz"]}]  # S3: L411
     assert ok(w.t1.get("/exposures"))["exposures"] == ex
     p = ok(w.plan(1, 3), 201)["plan"]
     assert p == {"day": 1, "slots": 3, "upgrades": [

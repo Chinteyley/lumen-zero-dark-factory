@@ -116,7 +116,8 @@ def play(seed, interrupt=None, days=28):
                     err(r, 409, "already_released")
                 else:
                     assert ok(r, 201)["release"] == {"ecosystem": p[0], "package": p[1],
-                                                     "version": v, "day": day}
+                                                     "version": v, "day": day,
+                                                     "requires": []}  # S3: L407
                     m.release(p, v, day)
             if rng.random() < 0.4:                                     # advisories
                 adv_n += 1
