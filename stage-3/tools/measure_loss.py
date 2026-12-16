@@ -110,8 +110,8 @@ def main() -> int:
     parser.add_argument("--mine-url", default="http://127.0.0.1:18082")
     parser.add_argument("--seeds", default="1-5", help="e.g. 1-5 or 3,7,11")
     parser.add_argument("--profile", choices=("standard", "shared", "staggered"), default="standard")
-    parser.add_argument("--size", choices=("sample", "largest"), default="sample",
-                        help="sample: make_quarter defaults; largest: spec §2 data volume")
+    parser.add_argument("--size", choices=("sample", "largest", "smoke"), default="sample",
+                        help="sample uses defaults, largest uses §2 volume, smoke plays ten days")
     parser.add_argument("--sim", default=str(DEFAULT_SIM), help="folder of world_3.py, held.py")
     launch = parser.add_mutually_exclusive_group()
     launch.add_argument("--local", action="store_true", help="start two isolated local services")
@@ -134,6 +134,8 @@ def main() -> int:
         for url in (args.start_url, args.mine_url):
             wait_healthy(url)
         sizes = world_3.largest(args.profile) if args.size == "largest" else {}
+        if args.size == "smoke":
+            sizes = dict(deployments=12, packages=18, advisories=20, teams=2, days=10)
         rows = []
         print(f"{'seed':>5} {'start loss':>12} {'mine loss':>12} {'vs start':>9} "
               f"{'score':>6}  audit (start | mine)", flush=True)
