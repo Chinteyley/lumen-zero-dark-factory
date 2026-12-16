@@ -19,7 +19,10 @@ from .state import Refusal, State, parse_reset
 from .storage import Log, canonical
 
 EXPORT_FORMAT = "exposure-export"
-EXPORT_VERSION = 2
+EXPORT_VERSION = 3                              # stage 3: carries requires and the history
+# An imported record from an earlier stage's document is marked, so that its stored answer
+# keeps that stage's shape on replay and in later exports: "legacy" (stage 1), "s2" (stage 2).
+ERAS = ("legacy", "s2")
 DASHBOARD = Path(__file__).with_name("dashboard.html")
 MAX_KEY = 200                                   # spec §12: Idempotency-Key length
 
@@ -40,6 +43,16 @@ class Raw:  # pylint: disable=too-few-public-methods
 # --- the state-changing requests (spec §12, yanks and freezes) ----------------------------
 
 def _release_body(body):
+    """A release may also carry `requires` (stage 3, D30); these are body checks."""
+    v.obj(body, ("package", "version", "day"), ("ecosystem", "requires"))
+    ecosystem, name = v.package_key(body)
+    v.version(ecosystem, body["version"])
+    if "requires" in body:
+        v.requires(ecosystem, name, body["requires"])
+    v.day(body["day"])
+
+
+def _yank_body(body):
     v.obj(body, ("package", "version", "day"), ("ecosystem",))
     ecosystem, _ = v.package_key(body)
     v.version(ecosystem, body["version"])
@@ -116,7 +129,7 @@ def _plan_body(body):
 
 # (pattern, kind, the caller allowed, what the path id names, body check)
 COMMANDS = [
-    (re.compile(r"/yanks"), "yank", "feed", None, _release_body),
+    (re.compile(r"/yanks"), "yank", "feed", None, _yank_body),
     (re.compile(r"/freezes"), "freeze", "team_or_ops", None, _freeze_body),
     (re.compile(r"/releases"), "release", "feed", None, _release_body),
     (re.compile(r"/advisories"), "advisory", "feed", None, _advisory_body),
@@ -174,6 +187,7 @@ class Book:
         self.state = State(body)
         self.keys = {}
         self.lines = [canonical({"t": "reset", "body": body})]
+        self.native = False     # whether a record of this stage was replayed yet
 
     def run(self, caller, path, body, forced=None):
         """A state-changing request past the key stage: stale_time, then the state it needs
@@ -209,13 +223,13 @@ class Book:
         state.accepted(body["day"])     # only on 200/201 (spec §3)
         return status, answer
 
-    def remember(self, caller, key, path, body, status, answer, legacy=False):
+    def remember(self, caller, key, path, body, status, answer, era=None):  # pylint: disable=too-many-arguments,too-many-positional-arguments
         """Store an answer for retries; returns the log line that records it."""
         self.keys[(caller, key)] = (path, canonical(body), status, answer)
         record = {"t": "req", "c": caller, "k": key, "p": path, "b": body,
                   "s": status, "r": answer}
-        if legacy:
-            record["legacy"] = True
+        if era is not None:
+            record[era] = True
         line = canonical(record)
         self.lines.append(line)
         return line
@@ -238,27 +252,43 @@ class Book:
         if not 1 <= len(key) <= MAX_KEY or command is None or not permitted(caller, command[1]):
             raise ValueError("malformed record")
         kind = command[0]
-        legacy = record.get("legacy", False)
+        eras = [era for era in ERAS if era in record]
+        if len(eras) > 1 or any(record[era] is not True for era in eras):
+            raise ValueError("malformed record")
+        era = eras[0] if eras else None
+        if era is not None and self.native:
+            raise ValueError("an imported record after this stage's own")
+        self.native = era is None
+        legacy = era == "legacy"
         if legacy and (kind in ("yank", "freeze") or "ecosystem" in body or
                        any("ecosystem" in item for item in body.get("packages", []))):
             raise ValueError("stage 2 request in stage 1 history")
+        if era is not None and isinstance(body, dict) and "requires" in body:
+            raise ValueError("stage 3 request in earlier history")
         forced = record["r"] if kind == "plan" and record["s"] == 201 else None
         if forced is not None:
             _check_forced_plan(forced, legacy)
         status, answer = self.run(caller, path, body, forced)
-        if legacy:
-            _legacy_reply(answer)
+        if era is not None:
+            _earlier_reply(answer, legacy)
+            # D34: an earlier stage's document carries no history, so `as_of` starts at
+            # the highest day it records.
+            self.state.floor = self.state.highest
         if status != record["s"] or answer != record["r"]:
             raise ValueError(f"record of {path} does not replay to its answer")
-        self.remember(caller, key, path, body, status, answer, legacy)
+        self.remember(caller, key, path, body, status, answer, era)
 
 
-def _legacy_reply(answer):
-    """Only the retry response uses stage 1 shapes. The live state stays in stage 2."""
+def _earlier_reply(answer, legacy):
+    """Only the retry response keeps the earlier stage's shape (stage 1 without ecosystems,
+    neither with a release's `requires`); the live state is stage 3's."""
     record = next(iter(answer.values()))
-    record.pop("ecosystem", None)
-    for item in record.get("packages", ()) or record.get("upgrades", ()):
-        item.pop("ecosystem", None)
+    if "release" in answer:
+        record.pop("requires", None)
+    if legacy:
+        record.pop("ecosystem", None)
+        for item in record.get("packages", ()) or record.get("upgrades", ()):
+            item.pop("ecosystem", None)
 
 
 def _check_forced_plan(forced, legacy):
@@ -295,6 +325,38 @@ def parse_json(raw):
 
 def _no_constant(name):
     raise ValueError(f"{name} is not JSON")
+
+
+def _query(query, allowed):
+    """The query parameters as a dict, or None when one is unknown or repeated (D5, D33)."""
+    params = {}
+    for name, value in parse_qsl(query, keep_blank_values=True):
+        if name not in allowed or name in params:
+            return None
+        params[name] = value
+    return params
+
+
+def _as_of(state, params):
+    """The `as_of` day (stage 3, D33): None when absent, False when not plain ASCII digits
+    naming a day from the import floor (D34) to the highest accepted day."""
+    if "as_of" not in params:
+        return None
+    text = params["as_of"]
+    if not text or not text.isascii() or not text.isdigit():
+        return False
+    digits = text.lstrip("0") or "0"
+    if len(digits) > len(str(state.highest)):     # also keeps int() off huge strings
+        return False
+    day = int(digits)
+    return day if state.floor <= day <= state.highest else False
+
+
+def _only_as_of(state, query):
+    """`as_of` of a read that takes no other query parameter (D33): None, a day, or False
+    when the query is not valid."""
+    params = _query(query, ("as_of",))
+    return False if params is None else _as_of(state, params)
 
 
 class Service:
@@ -401,7 +463,12 @@ class Service:
             row = state.deployments.get(deployment_id)
             if row is None or (team is not None and row["team_id"] != team):
                 return error(404, "not_found", f"no deployment {deployment_id}")
-            return 200, {"deployment": state.deployment_record(deployment_id)}
+            as_of = _only_as_of(state, query)
+            if as_of is False:
+                return error(422, "validation_failed", "the only query parameter is as_of, "
+                                                       f"a day from {state.floor} to "
+                                                       f"{state.highest}")
+            return 200, {"deployment": state.deployment_record(deployment_id, as_of)}
         if kind == "advisory":
             if caller != "ops":
                 return error(403, "forbidden", "only ops reads advisories")
@@ -412,7 +479,12 @@ class Service:
         if kind == "summary":
             if caller != "ops":
                 return error(403, "forbidden", "only ops reads the summary")
-            return 200, state.summary()
+            as_of = _only_as_of(state, query)
+            if as_of is False:
+                return error(422, "validation_failed", "the only query parameter is as_of, "
+                                                       f"a day from {state.floor} to "
+                                                       f"{state.highest}")
+            return 200, state.summary(as_of)
         if caller != "ops" and team is None:
             return error(403, "forbidden", "this caller may not read exposures")
         return self._exposures(state, team, query)
@@ -420,11 +492,9 @@ class Service:
     @staticmethod
     def _exposures(state, team, query):  # pylint: disable=too-many-return-statements
         """GET /exposures (spec §9, decision D5)."""
-        params = {}
-        for name, value in parse_qsl(query, keep_blank_values=True):
-            if name not in ("deployment_id", "limit", "after", "ecosystem") or name in params:
-                return error(422, "validation_failed", f"unexpected query parameter {name}")
-            params[name] = value
+        params = _query(query, ("deployment_id", "limit", "after", "ecosystem", "as_of"))
+        if params is None:
+            return error(422, "validation_failed", "unexpected or repeated query parameter")
         if "deployment_id" in params:
             deployment_id = params["deployment_id"]
             row = state.deployments.get(deployment_id)
@@ -451,7 +521,11 @@ class Service:
                 return error(422, "validation_failed", "after must be <deployment_id>/"
                                                        "<advisory_id>")
             after = tuple(parts)
-        page, has_more = state.exposure_page(scope, after, limit, ecosystem)
+        as_of = _as_of(state, params)       # D33: after deployment_id, ecosystem, limit, after
+        if as_of is False:
+            return error(422, "validation_failed", "as_of must be a day from "
+                                                   f"{state.floor} to {state.highest}")
+        page, has_more = state.exposure_page(scope, after, limit, ecosystem, as_of)
         return 200, {"exposures": page, "has_more": has_more}
 
     # --- /_test/ (spec §4, §13) ----------------------------------------------------------
@@ -498,7 +572,7 @@ class Service:
             v.obj(document, ("digest", "format", "records", "version"))
             version, records = document["version"], document["records"]
             if (document["format"] != EXPORT_FORMAT or type(version) is not int
-                    or version not in (1, EXPORT_VERSION) or not isinstance(records, list)):
+                    or version not in (1, 2, EXPORT_VERSION) or not isinstance(records, list)):
                 return None
             if document["digest"] != digest(map(canonical, records), version):
                 return None
@@ -506,10 +580,13 @@ class Service:
             for index, record in enumerate(records):
                 if (record["t"] == "reset") != (index == 0):
                     return None
-                if version == 1 and record["t"] == "req":
-                    if "legacy" in record:
+                if version < EXPORT_VERSION and record["t"] == "req":
+                    # Stage 1 records name no era; stage 2 kept its stage-1 records marked
+                    # "legacy" and its own unmarked. Neither stage wrote "s2".
+                    if "s2" in record or (version == 1 and "legacy" in record):
                         return None
-                    record = {**record, "legacy": True}
+                    if "legacy" not in record:
+                        record = {**record, "legacy" if version == 1 else "s2": True}
                 book.replay(record)
                 if book.lines[-1] != canonical(record):
                     return None

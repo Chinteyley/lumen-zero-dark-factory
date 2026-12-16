@@ -31,14 +31,17 @@ def from_scratch(state, day=0):
                        key=lambda e: (e["deployment_id"], e["advisory_id"]))
     releases = {p: [x for x in v if (p, x) not in state.yanked]
                 for p, v in state.releases.items()}
-    return deployments, advisories, exposures, releases
+    requires = {}
+    for (p, x), needs in state.requires.items():      # every release, yanked included (D36)
+        requires.setdefault(p, {})[x] = needs
+    return deployments, advisories, exposures, releases, requires
 
 
 def normalised(inputs):
     """Inputs with the exposure list in a fixed order (the planner ignores the order)."""
-    deployments, advisories, exposures, releases = inputs
+    deployments, advisories, exposures, releases, requires = inputs
     return deployments, advisories, sorted(
-        exposures, key=lambda e: (e["deployment_id"], e["advisory_id"])), releases
+        exposures, key=lambda e: (e["deployment_id"], e["advisory_id"])), releases, requires
 
 
 @pytest.fixture
@@ -55,6 +58,10 @@ def c(tmp_path):
 WRITES = [
     lambda c: c.release("1.3.0"),
     lambda c: c.release("2.0.0", package="abc"),
+    lambda c: c.post("/releases", FEED, {"package": "abc", "version": "2.1.0", "day": 0,
+                                         "requires": [{"package": "libz", "range": {
+                                             "introduced": "1.1.0", "fixed": None}}]}),
+    lambda c: c.post("/yanks", FEED, {"package": "abc", "version": "2.1.0", "day": 0}),
     lambda c: c.scan("d1", libz="1.0.0"),
     lambda c: c.scan("d2", libz="1.1.0"),
     lambda c: c.scan("d1", libz="1.2.0"),
