@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import re
 
-VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})")
+from . import versions
+
 PACKAGE_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 ID_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 
@@ -44,17 +45,20 @@ def day(value):
     return integer(value, "day", 0)
 
 
-def version(value, name="version"):
-    """A version (spec §3) as a comparable tuple of three integers."""
-    found = VERSION_RE.fullmatch(value) if isinstance(value, str) else None
-    if not found:
-        raise Invalid(f"{name} is not a version")
-    return tuple(int(part) for part in found.groups())
+def package_key(row):
+    """The identity shared by releases, advisories, scans and yanks."""
+    ecosystem = row.get("ecosystem", "plain")
+    if ecosystem not in versions.ECOSYSTEMS:
+        raise Invalid("invalid ecosystem")
+    return ecosystem, package(row["package"])
 
 
-def version_text(parsed):
-    """The text of a parsed version. Versions have one spelling, so this round-trips."""
-    return f"{parsed[0]}.{parsed[1]}.{parsed[2]}"
+def version(ecosystem, value, name="version"):
+    """Validate a version for this ecosystem and return its order key."""
+    try:
+        return versions.key(ecosystem, value)
+    except ValueError as failure:
+        raise Invalid(f"{name} is not a {ecosystem} version") from failure
 
 
 def package(value):
@@ -99,7 +103,7 @@ def windows(value):
     return frozenset(value)
 
 
-def ranges(value):
+def ranges(ecosystem, value):
     """An advisory's ranges (spec §3, §7): 1 to 10 ranges, as (introduced, fixed) tuples of
     parsed versions or None. Both keys are required in every range (decision D3)."""
     if not isinstance(value, list) or not 1 <= len(value) <= 10:
@@ -107,9 +111,9 @@ def ranges(value):
     parsed = []
     for one in value:
         obj(one, ("introduced", "fixed"))
-        introduced = None if one["introduced"] is None else version(one["introduced"],
-                                                                     "introduced")
-        fixed = None if one["fixed"] is None else version(one["fixed"], "fixed")
+        introduced = (None if one["introduced"] is None else
+                      version(ecosystem, one["introduced"], "introduced"))
+        fixed = None if one["fixed"] is None else version(ecosystem, one["fixed"], "fixed")
         if introduced is not None and fixed is not None and not introduced < fixed:
             raise Invalid("introduced must be older than fixed")
         parsed.append((introduced, fixed))

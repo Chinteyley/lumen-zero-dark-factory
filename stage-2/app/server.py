@@ -94,7 +94,8 @@ class Handler(BaseHTTPRequestHandler):
             data = json.dumps(answer, separators=(",", ":")).encode("utf-8")
         self.send_response(status)
         if answer is not None:
-            self.send_header("Content-Type", "application/json")
+            content_type = answer.content_type if isinstance(answer, Raw) else "application/json"
+            self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         if data:

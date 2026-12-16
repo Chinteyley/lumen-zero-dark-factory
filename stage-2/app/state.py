@@ -61,7 +61,7 @@ def parse_reset(body):
         if deployment_id in deployment_ids:
             raise v.Invalid(f"deployment {deployment_id} listed twice")
         deployment_ids.add(deployment_id)
-        if deployment["team_id"] not in team_ids:
+        if v.ident(deployment["team_id"], "team_id") not in team_ids:
             raise v.Invalid(f"deployment {deployment_id} names an unlisted team")
         v.criticality(deployment["criticality"])
         v.windows(deployment["windows"])
@@ -87,10 +87,12 @@ class State:  # pylint: disable=too-many-instance-attributes
         self.deployments = {
             d["deployment_id"]: {"team_id": d["team_id"], "criticality": d["criticality"],
                                  "windows": frozenset(d["windows"]), "packages": {},
+                                 "scan_text": {}, "freezes": [],
                                  "last_scan_day": None}
             for d in reset["deployments"]}
         self.releases = {}          # package -> ascending list of version tuples
-        self.released = set()       # (package, version tuple)
+        self.released = {}          # (package, version key) -> released spelling
+        self.yanked = set()         # still released and scannable, excluded from plans
         self.advisories = {}        # advisory_id -> record (parsed ranges kept alongside)
         self.by_package = {}        # package -> [advisory_id]
         self.runners = {}           # package -> {deployment_id running it}
@@ -101,7 +103,8 @@ class State:  # pylint: disable=too-many-instance-attributes
         self.held = {d: set() for d in self.deployments}   # deployment -> {advisory_id}
         self.plans = {}             # day -> plan record
         self.highest = 0            # the highest accepted day (spec §3)
-        self._order = None          # sorted exposure keys, rebuilt after a change
+        self._order = {}            # optional ecosystem -> sorted exposure keys
+        self._summary = None
         # The planner's read-only views (decision D10 interface), cached between plans and
         # dropped for the one deployment, advisory or package a write touches.
         self._view_deployments = {}
@@ -126,14 +129,15 @@ class State:  # pylint: disable=too-many-instance-attributes
         row = self.deployments[deployment_id]
         return {"deployment_id": deployment_id, "team_id": row["team_id"],
                 "criticality": row["criticality"], "windows": sorted(row["windows"]),
-                "packages": [{"package": p, "version": v.version_text(ver)}
-                             for p, ver in sorted(row["packages"].items())],
+                "packages": [{"ecosystem": eco, "package": name, "version": text}
+                             for (eco, name), text in sorted(row["scan_text"].items())],
                 "last_scan_day": row["last_scan_day"]}
 
     def advisory_record(self, advisory_id):
         """GET /advisories/{id} (spec §7)."""
         row = self.advisories[advisory_id]
-        return {"advisory_id": advisory_id, "package": row["package"],
+        ecosystem, name = row["package"]
+        return {"advisory_id": advisory_id, "ecosystem": ecosystem, "package": name,
                 "ranges": [dict(r) for r in row["ranges"]], "severity": row["severity"],
                 "likelihood": row["likelihood"], "published_day": row["published_day"],
                 "exploited_day": row["exploited_day"]}
@@ -143,35 +147,58 @@ class State:  # pylint: disable=too-many-instance-attributes
         deployment_id, advisory_id = key
         exposure = self.exposures[key]
         advisory = self.advisories[advisory_id]
-        running = self.deployments[deployment_id]["packages"][advisory["package"]]
+        ecosystem, name = advisory["package"]
+        running = self.deployments[deployment_id]["scan_text"][advisory["package"]]
         return {"deployment_id": deployment_id, "advisory_id": advisory_id,
-                "package": advisory["package"], "version": v.version_text(running),
+                "ecosystem": ecosystem, "package": name, "version": running,
                 "opened_day": exposure["opened_day"], "fix_by": exposure["fix_by"],
                 "exploited": advisory["exploited_day"] is not None,
                 "overdue": self.highest > exposure["fix_by"]}
 
-    def ordered_exposures(self):
-        """Open exposure keys in deployment_id, then advisory_id order (spec §9)."""
-        if self._order is None:
-            self._order = sorted(self.exposures)
-        return self._order
+    def ordered_exposures(self, ecosystem):
+        """Build each filtered order once until an exposure opens or closes."""
+        if None not in self._order:
+            self._order[None] = sorted(self.exposures)
+        if ecosystem not in self._order:
+            self._order[ecosystem] = [key for key in self._order[None]
+                                      if self.exposures[key]["package"][0] == ecosystem]
+        return self._order[ecosystem]
 
-    def exposure_page(self, deployment_ids, after, limit):
+    @staticmethod
+    def _visible_keys(order, start, deployment_ids):
+        """Jump directly to each visible deployment, even when a team has no rows."""
+        if deployment_ids is None:
+            for index in range(start, len(order)):
+                yield order[index]
+            return
+        for deployment_id in sorted(deployment_ids):
+            start = bisect.bisect_left(order, (deployment_id,), lo=start)
+            while start < len(order) and order[start][0] == deployment_id:
+                yield order[start]
+                start += 1
+
+    def exposure_page(self, deployment_ids, after, limit, ecosystem):
         """A page of open exposures limited to `deployment_ids` (None: all), after the pair
         `after` (None: from the start). Returns (records, has_more)."""
-        order = self.ordered_exposures()
+        order = self.ordered_exposures(ecosystem)
         start = 0 if after is None else bisect.bisect_right(order, after)
         page, has_more = [], False
-        for key in order[start:] if deployment_ids is None else (
-                k for k in order[start:] if k[0] in deployment_ids):
+        for key in self._visible_keys(order, start, deployment_ids):
             if len(page) == limit:
                 has_more = True
                 break
             page.append(self.exposure_record(key))
         return page, has_more
 
+    def accepted(self, day):
+        """After a successful command, even a same-day write can change fleet risk."""
+        self.highest = day
+        self._summary = None
+
     def summary(self):
         """GET /summary (spec §11), as of the highest accepted day."""
+        if self._summary is not None:
+            return self._summary.copy()
         day = self.highest
         overdue = exploited = risk = 0
         for (deployment_id, advisory_id), exposure in self.exposures.items():
@@ -180,8 +207,9 @@ class State:  # pylint: disable=too-many-instance-attributes
             exploited += advisory["exploited_day"] is not None
             risk += weight(self.deployments[deployment_id]["criticality"], advisory["severity"],
                            advisory["exploited_day"], day, exposure["fix_by"])
-        return {"day": day, "open_exposures": len(self.exposures), "overdue": overdue,
-                "exploited_open": exploited, "risk": risk}
+        self._summary = {"day": day, "open_exposures": len(self.exposures), "overdue": overdue,
+                         "exploited_open": exploited, "risk": risk}
+        return self._summary.copy()
 
     # --- exposures (spec §1 rule 2, §9) --------------------------------------------------
 
@@ -192,12 +220,12 @@ class State:  # pylint: disable=too-many-instance-attributes
             "package": advisory["package"], "opened_day": day,
             "fix_by": fix_by(day, advisory["severity"])}
         self.held[deployment_id].add(advisory_id)
-        self._order = None
+        self._order.clear()
 
     def _close(self, deployment_id, advisory_id):
         del self.exposures[(deployment_id, advisory_id)]
         self.held[deployment_id].discard(advisory_id)
-        self._order = None
+        self._order.clear()
 
     def _holding(self, deployment_id):
         """The advisories a deployment is exposed to by what it runs now."""
@@ -225,26 +253,57 @@ class State:  # pylint: disable=too-many-instance-attributes
 
     def release(self, body):
         """POST /releases (spec §6)."""
-        package, parsed = body["package"], v.version(body["version"])
+        package = v.package_key(body)
+        parsed = v.version(package[0], body["version"])
         if (package, parsed) in self.released:
-            raise Refusal(409, "already_released", f"{package} {body['version']} is released")
-        self.released.add((package, parsed))
+            raise Refusal(409, "already_released", f"{package[1]} {body['version']} is released")
+        self.released[package, parsed] = body["version"]
         bisect.insort(self.releases.setdefault(package, []), parsed)
         self._view_releases.pop(package, None)
-        return 201, {"release": {"package": package, "version": body["version"],
-                                 "day": body["day"]}}
+        return 201, {"release": {"ecosystem": package[0], "package": package[1],
+                                 "version": body["version"], "day": body["day"]}}
+
+    def yank(self, body):
+        """Remove a target from future plans while keeping its release for scans."""
+        package = v.package_key(body)
+        target = v.version(package[0], body["version"])
+        identity = (package, target)
+        if identity not in self.released:
+            raise Refusal(409, "unknown_release", "no such release")
+        if identity in self.yanked:
+            raise Refusal(409, "already_yanked", "release was already yanked")
+        self.yanked.add(identity)
+        self._view_releases.pop(package, None)
+        return 200, {"yank": {"ecosystem": package[0], "package": package[1],
+                              "version": self.released[identity], "day": body["day"]}}
+
+    def freeze(self, caller, body):
+        """Schedule an inclusive freeze without changing windows or earlier plans."""
+        deployment_id = body["deployment_id"]
+        row = self.deployments.get(deployment_id)
+        team = self.team_of(caller)
+        if row is None or (team is not None and team != row["team_id"]):
+            raise Refusal(404, "not_found", f"no deployment {deployment_id}")
+        row["freezes"].append((body["from"], body["until"]))
+        return 201, {"freeze": {"deployment_id": deployment_id, "from": body["from"],
+                               "until": body["until"], "day": body["day"]}}
+
+    def frozen(self, deployment_id, day):
+        """Every scheduled interval counts, including overlapping intervals."""
+        periods = self.deployments[deployment_id]["freezes"]
+        return any(start <= day <= end for start, end in periods)
 
     def advisory(self, body):
         """POST /advisories (spec §7). Publication opens exposures on its day (spec §9)."""
         advisory_id = body["advisory_id"]
         if advisory_id in self.advisories:
             raise Refusal(409, "already_exists", f"advisory {advisory_id} exists")
-        package, day = body["package"], body["day"]
+        package, day = v.package_key(body), body["day"]
         self.advisories[advisory_id] = {
             "package": package,
             "ranges": [{"introduced": r["introduced"], "fixed": r["fixed"]}
                        for r in body["ranges"]],
-            "parsed": v.ranges(body["ranges"]),
+            "parsed": v.ranges(package[0], body["ranges"]),
             "severity": body["severity"], "likelihood": body["likelihood"],
             "published_day": day, "exploited_day": None}
         self.by_package.setdefault(package, []).append(advisory_id)
@@ -266,19 +325,22 @@ class State:  # pylint: disable=too-many-instance-attributes
     def scan(self, deployment_id, body):
         """POST /deployments/{id}/scans (spec §8): the list replaces what the deployment
         runs."""
-        running = {}
+        running, text = {}, {}
         for row in body["packages"]:
-            parsed = v.version(row["version"])
-            if (row["package"], parsed) not in self.released:
+            package = v.package_key(row)
+            parsed = v.version(package[0], row["version"])
+            if (package, parsed) not in self.released:
                 raise Refusal(409, "unknown_release",
                               f"{row['package']} {row['version']} is not released")
-            running[row["package"]] = parsed
+            running[package] = parsed
+            text[package] = row["version"]
         deployment = self.deployments[deployment_id]
         for package in deployment["packages"]:
             self.runners[package].discard(deployment_id)
         for package in running:
             self.runners.setdefault(package, set()).add(deployment_id)
         deployment["packages"] = running
+        deployment["scan_text"] = text
         deployment["last_scan_day"] = body["day"]
         self._view_deployments.pop(deployment_id, None)
         self._refresh(deployment_id, body["day"])
@@ -319,27 +381,32 @@ class State:  # pylint: disable=too-many-instance-attributes
         if day in self.plans:
             raise Refusal(409, "already_planned", f"day {day} has a plan")
         if forced is not None:
-            upgrades = [dict(u) for u in forced["plan"]["upgrades"]]
+            chosen = []
+            for upgrade in forced["plan"]["upgrades"]:
+                package = v.package_key(upgrade)
+                target = v.version(package[0], upgrade["version"])
+                chosen.append((upgrade["deployment_id"], package, target))
         else:
-            chosen = planner.make_plan(day, slots, *self.planner_inputs())
-            self.check_rule_3(day, slots, chosen)
-            upgrades = [{"deployment_id": d, "package": p, "version": v.version_text(ver)}
-                        for d, p, ver in chosen]
+            chosen = planner.make_plan(day, slots, *self.planner_inputs(day))
+        self.check_rule_3(day, slots, chosen)
+        upgrades = [{"deployment_id": d, "ecosystem": p[0], "package": p[1],
+                     "version": self.released[p, ver]} for d, p, ver in chosen]
         self.plans[day] = {"day": day, "slots": slots, "upgrades": upgrades}
         return 201, {"plan": {"day": day, "slots": slots, "upgrades": [dict(u) for u in upgrades]}}
 
     # --- the planner seam (decision D10) ---------------------------------------------------
 
-    def planner_inputs(self):
+    def planner_inputs(self, day):
         """What the planner reads, in force on the plan's day. Each view is built once and
         kept until a write touches it; the planner never mutates its inputs (D10), and every
         dict handed out here is replaced, never changed, when the state moves on."""
         deployments = {}
         for deployment_id, row in self.deployments.items():
             view = self._view_deployments.get(deployment_id)
-            if view is None:
+            frozen = self.frozen(deployment_id, day)
+            if view is None or view["frozen"] != frozen:
                 view = {"criticality": row["criticality"], "windows": row["windows"],
-                        "packages": dict(row["packages"])}
+                        "frozen": frozen, "packages": dict(row["packages"])}
                 self._view_deployments[deployment_id] = view
             deployments[deployment_id] = view
         advisories = {}
@@ -356,20 +423,23 @@ class State:  # pylint: disable=too-many-instance-attributes
         for package, versions in self.releases.items():
             view = self._view_releases.get(package)
             if view is None:
-                view = list(versions)
+                view = [ver for ver in versions if (package, ver) not in self.yanked]
                 self._view_releases[package] = view
             releases[package] = view
         return deployments, advisories, list(self.exposures.values()), releases
 
     def check_rule_3(self, day, slots, chosen):
         """Refuse to publish a plan that breaks rule 3 of spec §1 (a planner defect)."""
-        if len(chosen) > slots:
-            raise RuntimeError("planner made more upgrades than slots")
-        seen = set()
+        seen, shared = set(), set()
+        plain = 0
         for deployment_id, package, target in chosen:
             row = self.deployments.get(deployment_id)
             if row is None or day % 7 not in row["windows"]:
                 raise RuntimeError(f"planner upgraded {deployment_id} outside its windows")
+            if self.frozen(deployment_id, day):
+                raise RuntimeError(f"planner upgraded frozen deployment {deployment_id}")
+            if (package, target) in self.yanked:
+                raise RuntimeError("planner selected a yanked target")
             running = row["packages"].get(package)
             if running is None or (package, target) not in self.released \
                     or not target > running:
@@ -378,3 +448,9 @@ class State:  # pylint: disable=too-many-instance-attributes
             if (deployment_id, package) in seen:
                 raise RuntimeError(f"planner upgraded {deployment_id} {package} twice")
             seen.add((deployment_id, package))
+            if package[0] == "plain":
+                plain += 1
+            else:
+                shared.add((package, target))
+        if plain + len(shared) > slots:
+            raise RuntimeError("planner exceeded its slot budget")

@@ -12,6 +12,12 @@ The service listens on `$PORT` (default `8080`) on all interfaces and answers
 `GET /health` with `200` once it is ready. No manual setup and no network access at run time
 are needed: the image uses only the Python 3.12 standard library.
 
+## Dashboard
+
+Open `http://localhost:8080/dashboard` and enter the ops token issued at reset.
+The page uses the service's own summary and exposure endpoints. The page itself
+is public, and the data requests require authorization.
+
 ## State
 
 State lives in `$DATA_DIR` (default `/data`, inside the container) as an append-only log,
@@ -19,6 +25,13 @@ State lives in `$DATA_DIR` (default `/data`, inside the container) as an append-
 the log is replayed at start-up, so a container restart — even after `docker kill` — keeps
 every answer the service has given. `POST /_test/reset` and `POST /_test/import` rewrite
 the log atomically. To keep state on a named volume, add `-v exposure-data:/data`.
+
+To migrate from stage 1, start stage 2 with a separate data directory or volume.
+Transfer the JSON returned by stage 1 `GET /_test/export` to stage 2
+`POST /_test/import`. A successful import returns 204 and replaces the destination
+state. Imported packages use `plain`. Retrying an earlier key returns the original
+stage 1 response. Subsequent exports use format version 2. Treat exports as
+sensitive because they include token history.
 
 ## Planner
 
