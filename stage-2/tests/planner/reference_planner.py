@@ -1,32 +1,5 @@
-"""Frozen copy of app/planner.py at 474f352: the reference the optimised policies must match
-plan for plan (tests/planner/test_equivalence.py). Do not edit.
-
-The plan of a day (spec §10): which upgrades to make with the day's slots.
-
-A pure function over plain data, called by the service core under its state lock:
-
-    make_plan(day, slots, deployments, advisories, exposures, releases)
-        -> [(deployment_id, package, version_tuple), ...]   in plan order
-
-deployments: {deployment_id: {"criticality": int, "windows": frozenset[int],
-                              "packages": {package: (M, m, p)}}}   values in force on `day`
-advisories:  {advisory_id: {"package": str, "ranges": [(intro or None, fixed or None), ...],
-                            "severity": int, "likelihood": int, "published_day": int,
-                            "exploited_day": int or None}}
-exposures:   the open exposures, [{"deployment_id", "advisory_id", "package", "opened_day",
-                                   "fix_by"}, ...]
-releases:    {package: ascending list of version tuples}
-
-Every policy here satisfies rules 3 and 4 of spec §1 on its own:
-- rule 3: only deployments whose windows hold `day % 7`, only packages they run, only released
-  versions newer than the running one, at most `slots` upgrades, one per deployment+package;
-- rule 4: it stops short of `slots` only when no open exposure on a windowed deployment, on a
-  deployment+package not yet upgraded, has a released newer version outside its ranges.
-
-`PLANNER_POLICY=starting` selects the starting policy of spec §14 exactly (the baseline);
-anything else selects the improved policy. Inputs are never mutated; output is deterministic.
-All arithmetic is on integers (spec §1).
-"""
+"""Stage 2 test oracle. Enumerate releases directly, without the production
+planner's endpoint indexes, sparse tables or cached slot searches."""
 from __future__ import annotations
 
 import os
@@ -63,41 +36,30 @@ def newer(releases, package: str, running) -> list:
 # --- the starting policy (spec §14) --------------------------------------------------------
 
 def starting_policy(day, slots, deployments, advisories, exposures, releases) -> list:
-    """Spec §14, exactly: rank closable exposures on windowed deployments by weight (highest
-    first; ties by lower deployment_id, then lower advisory_id) and give each deployment+package
-    not yet upgraded the oldest newer release outside every range of that advisory."""
-    weekday = day % 7
-    oldest_closer: dict = {}       # (advisory_id, running) -> version or None
+    """Literal stage 2 walk, checking the cost of each possible target."""
     ranked = []
     for e in exposures:
-        deployment_id, advisory_id, package = e["deployment_id"], e["advisory_id"], e["package"]
-        deployment = deployments.get(deployment_id)
-        if deployment is None or weekday not in deployment["windows"]:
+        did, aid = e["deployment_id"], e["advisory_id"]
+        dep, adv = deployments[did], advisories[aid]
+        if day % 7 in dep["windows"] and not dep.get("frozen"):
+            w = weight(dep["criticality"], adv["severity"], adv["exploited_day"],
+                       e["fix_by"], day)
+            ranked.append((-w, did, aid))
+    paid, done, plan = set(), set(), []
+    for _, did, aid in sorted(ranked):
+        adv = advisories[aid]
+        p = adv["package"]
+        if (did, p) in done:
             continue
-        running = deployment["packages"].get(package)
-        advisory = advisories.get(advisory_id)
-        if running is None or advisory is None:
-            continue
-        key = (advisory_id, running)
-        if key not in oldest_closer:
-            ranges = advisory["ranges"]
-            oldest_closer[key] = next(
-                (v for v in newer(releases, package, running) if not inside(v, ranges)), None)
-        target = oldest_closer[key]
-        if target is None:
-            continue
-        w = weight(deployment["criticality"], advisory["severity"], advisory["exploited_day"],
-                   e["fix_by"], day)
-        ranked.append((-w, deployment_id, advisory_id, package, target))
-    ranked.sort()
-    plan, done = [], set()
-    for _, deployment_id, _, package, target in ranked:
-        if len(plan) >= slots:
-            break
-        if (deployment_id, package) in done:
-            continue
-        done.add((deployment_id, package))
-        plan.append((deployment_id, package, target))
+        for v in releases.get(p, ()):
+            slot = (did, p, v) if p[0] == "plain" else (p, v)
+            if slot not in paid and len(paid) >= slots:
+                continue
+            if v > deployments[did]["packages"][p] and not inside(v, adv["ranges"]):
+                plan.append((did, p, v))
+                paid.add(slot)
+                done.add((did, p))
+                break
     return plan
 
 
@@ -154,7 +116,7 @@ def improved_policy(day, slots, deployments, advisories, exposures, releases) ->
     pairs: dict = {}
     for e in exposures:
         deployment = deployments.get(e["deployment_id"])
-        if deployment is None or weekday not in deployment["windows"] or \
+        if deployment is None or deployment.get("frozen") or weekday not in deployment["windows"] or \
                 e["package"] not in deployment["packages"] or e["advisory_id"] not in advisories:
             continue
         pairs.setdefault((e["deployment_id"], e["package"]), []).append(e)
@@ -200,9 +162,17 @@ def improved_policy(day, slots, deployments, advisories, exposures, releases) ->
         if GAP_POWER:
             value = value * next_window_gap(deployment["windows"], day) ** GAP_POWER
         ranked.append((-value, deployment_id, package, best[1]))
-    ranked.sort()
-    return [(deployment_id, package, target)
-            for _, deployment_id, package, target in ranked[:slots]]
+    slots_by_key = {}
+    for cost, d, p, v in sorted(ranked):
+        key = (d, p, v) if p[0] == "plain" else (p, v)
+        slots_by_key.setdefault(key, []).append((cost, d, p, v))
+    take = []
+    for members in slots_by_key.values():
+        if len(slots_by_key) >= slots:
+            members = [m for m in members if m[0] <= 0] or members[:1]
+        take.append((sum(m[0] for m in members), members))
+    return [(d, p, v) for _, d, p, v in sorted(
+        m for _, rows in sorted(take)[:slots] for m in rows)]
 
 
 def make_plan(day, slots, deployments, advisories, exposures, releases) -> list:

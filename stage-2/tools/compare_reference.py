@@ -1,8 +1,8 @@
-"""Play world_1 quarters in the in-process model and check, on every day, that app/planner.py
-plans exactly as the frozen 474f352 reference (tests/planner/reference_planner.py) for both
+"""Play world_2 quarters in the in-process model and check, on every day, that app/planner.py
+plans exactly as the brute-force reference (tests/planner/reference_planner.py) for both
 policies. The quarter follows the current planner's plans.
 
-    python stage-1/tools/compare_reference.py --seeds 101-110
+    python stage-2/tools/compare_reference.py --seeds 101-110
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def main() -> int:
     parser.add_argument("--sim", default=str(model_loss.DEFAULT_SIM))
     args = parser.parse_args()
     sys.path.insert(0, args.sim)
-    import world_1  # pylint: disable=import-outside-toplevel
+    import world_2  # pylint: disable=import-outside-toplevel
 
     current = planner.make_plan
     stats = {"plans": 0, "new": 0.0, "ref": 0.0}
@@ -46,7 +46,7 @@ def main() -> int:
     for seed in model_loss.seeds(args.seeds):
         losses = []
         for policy in ("starting", "improved"):
-            world = world_1.World(world_1.make_quarter(seed), model_loss.Model(policy), 1)
+            world = world_2.World(world_2.make_quarter(seed), model_loss.Model(policy), 2)
             world.play()
             losses.append(world.result.loss)
         print(f"seed {seed}: identical plans; loss starting {losses[0]}, improved {losses[1]}",

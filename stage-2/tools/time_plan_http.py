@@ -5,7 +5,7 @@ ranges each, and 300 deployments that run that package, every day a window. Then
 plan with slots=1000 on several days and prints each response time and the open exposure count
 from GET /summary. It resets the service, so point it only at a test instance.
 
-    python stage-1/tools/time_plan_http.py --url http://127.0.0.1:18082 [--case 4] [--plans 5]
+    python stage-2/tools/time_plan_http.py --url http://127.0.0.1:18082 [--case 4] [--plans 5]
 """
 from __future__ import annotations
 
@@ -72,18 +72,18 @@ def main() -> int:  # pylint: disable=too-many-locals
     for package, versions in releases.items():
         for v in versions:
             status, answer, _ = c.call("POST", "/releases",
-                                       {"package": package, "version": vs(v), "day": 0}, feed)
+                                       {"ecosystem": package[0], "package": package[1], "version": vs(v), "day": 0}, feed)
             assert status == 201, answer
     for aid, a in advisories.items():
         status, answer, _ = c.call("POST", "/advisories", {
-            "advisory_id": aid, "package": a["package"],
+            "advisory_id": aid, "ecosystem": a["package"][0], "package": a["package"][1],
             "ranges": [{"introduced": None if lo is None else vs(lo),
                         "fixed": None if hi is None else vs(hi)} for lo, hi in a["ranges"]],
             "severity": a["severity"], "likelihood": a["likelihood"], "day": 0}, feed)
         assert status == 201, answer
     for did, row in deployments.items():
         status, answer, _ = c.call("POST", f"/deployments/{did}/scans", {
-            "day": 0, "packages": [{"package": p, "version": vs(v)}
+            "day": 0, "packages": [{"ecosystem": p[0], "package": p[1], "version": vs(v)}
                                    for p, v in sorted(row["packages"].items())]}, scanner)
         assert status == 200, answer
     _, summary, _ = c.call("GET", "/summary", token=ops)
