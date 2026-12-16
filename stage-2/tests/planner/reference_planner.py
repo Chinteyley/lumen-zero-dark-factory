@@ -67,9 +67,7 @@ def starting_policy(day, slots, deployments, advisories, exposures, releases) ->
 
 BANDS = ((90, 7), (70, 30), (40, 90), (0, 180))      # spec §9: severity floor, days to fix
 HORIZON = 7             # days of weight an upgrade is credited with: one window cycle
-GAP_POWER = 0           # weight of the wait until the deployment's next window (0: ignored)
 PREFER_NEWEST = True    # among equally good targets, the newest (outside more future ranges)
-USE_LIKELIHOOD = False  # credit later days of an unexploited advisory with its likelihood
 
 
 def days_to_fix(severity: int) -> int:
@@ -80,9 +78,8 @@ def days_to_fix(severity: int) -> int:
 def credit(severity, likelihood, exploited_day, fix_by, day, horizon) -> int:
     """An exposure's weight (spec §11) summed over `horizon` days from `day`, per unit of
     criticality, in thousandths: today's weight exactly, and on later days the same factors with
-    the ×5 overdue factor switching on after `fix_by`. With USE_LIKELIHOOD, later days of an
-    advisory not yet exploited also count its exploitation at `likelihood` per mille (off by
-    default: it measured worse, see tools/sweep.py)."""
+    the ×5 overdue factor switching on after `fix_by`. Only the later days of an
+    unexploited advisory receive a quarter of its stated likelihood."""
     exploited = exploited_day is not None and exploited_day <= day
     today = severity * 1000 * (EXPLOITED_FACTOR if exploited else 1) * \
         (OVERDUE_FACTOR if day > fix_by else 1)
@@ -93,7 +90,7 @@ def credit(severity, likelihood, exploited_day, fix_by, day, horizon) -> int:
     overdue = max(0, min(later, day + later - fix_by))
     days = (later - overdue) + OVERDUE_FACTOR * overdue
     per_day = 1000 * EXPLOITED_FACTOR if exploited else \
-        1000 + (EXPLOITED_FACTOR - 1) * likelihood * USE_LIKELIHOOD
+        1000 + (EXPLOITED_FACTOR - 1) * (likelihood // 4)
     return today + severity * per_day * days
 
 
@@ -159,8 +156,8 @@ def improved_policy(day, slots, deployments, advisories, exposures, releases) ->
         if best is None:
             continue
         value = best[0] * deployment["criticality"]
-        if GAP_POWER:
-            value = value * next_window_gap(deployment["windows"], day) ** GAP_POWER
+        # Five percentage points per extra day, in twentieths.
+        value *= 19 + next_window_gap(deployment["windows"], day)
         ranked.append((-value, deployment_id, package, best[1]))
     slots_by_key = {}
     for cost, d, p, v in sorted(ranked):

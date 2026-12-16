@@ -88,3 +88,21 @@ def test_ecosystems_never_share_slots_and_group_gain_beats_single_gain():
         ("0", ("heron", "libz"), target), ("1", ("heron", "libz"), target)]
     for policy in (planner.starting_policy, planner.improved_policy):
         assert len(policy(1, 2, *args)) == 3
+
+
+def test_longer_wait_breaks_a_tie_without_overriding_much_greater_risk():
+    deps, advs, rows, releases = fleet("plain", ["1.0.0", "2.0.0"], criticalities=(2, 2))
+    deps["0"]["windows"] = frozenset(range(7))
+    # Both can upgrade today. The second deployment must otherwise wait a week.
+    args = (1, 1, deps, advs, rows, releases)
+    assert planner.starting_policy(*args)[0][0] == "0"
+    assert planner.improved_policy(*args)[0][0] == "1"
+    deps["0"]["criticality"] = 5
+    assert planner.improved_policy(*args)[0][0] == "0"
+
+
+def test_likelihood_credit_only_for_later_days_before_exploitation():
+    # 403 per mille discounted to 100. The known current-day loss is exact.
+    assert planner.credit(10, 403, None, 10, 0, 1) == 10_000
+    assert planner.credit(10, 403, None, 10, 0, 2) == 10_000 + 19_000
+    assert planner.credit(10, 403, 0, 10, 0, 2) == 200_000

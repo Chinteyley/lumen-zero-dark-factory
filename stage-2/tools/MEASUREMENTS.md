@@ -1,12 +1,86 @@
 # Stage 2 planner measurements
 
+## Updated ranking on 20 fresh quarters
+
+The revised default lowered mean loss by **2.04%** relative to the first stage 2
+planner (`b875c7c`, also in `f15f20e`) and by **64.05%** relative to the stage 2 starting
+policy. It improved 19 of 20 generated quarters over the first planner. Seed 219
+regressed by 0.49%. Results are local measurements on generated quarters.
+
+Only the ranking changed. Each additional day before the deployment’s next window
+adds 5% of its original value to its priority, up to 30%. Given equal risk, this
+favors a deployment that must wait a week over one we could patch tomorrow.
+For the six days after today in the forecast, the planner uses one quarter of
+the reported exploitation likelihood, rounded down to whole per mille. It
+keeps today’s weight exact and uses the full multiplier for known exploitation.
+The seven-day forecast still accounts for both closed and newly opened exposures.
+
+The first six quarters were used to compare parameters. On the remaining 14,
+the window adjustment alone lowered mean loss by 1.4%, and adding the discounted
+likelihood lowered it by 2.1% relative to the first planner. Doubling the window
+adjustment alone also yielded 1.4% on those 14. The smaller adjustment retained
+a narrower range of possible changes in priority.
+
+| Seed | Starting | First planner | Window only | Revised | Revised vs first |
+|---:|---:|---:|---:|---:|---:|
+| 201 | 66939916 | 27172402 | 27022488 | 26994334 | -0.66% |
+| 202 | 37814165 | 15929640 | 15789716 | 15624375 | -1.92% |
+| 203 | 49573581 | 17433755 | 16577309 | 16802180 | -3.62% |
+| 204 | 50552530 | 23418490 | 23212193 | 23046103 | -1.59% |
+| 205 | 64321027 | 26715055 | 26342631 | 26474796 | -0.90% |
+| 206 | 55895348 | 21158771 | 20833116 | 20368019 | -3.74% |
+| 207 | 64982592 | 19293023 | 19053247 | 19146867 | -0.76% |
+| 208 | 47557765 | 17469179 | 17443141 | 17216456 | -1.45% |
+| 209 | 67337268 | 23167274 | 22836316 | 22285561 | -3.81% |
+| 210 | 48691943 | 22097193 | 22005061 | 21613814 | -2.19% |
+| 211 | 80746782 | 30388534 | 29829853 | 29940161 | -1.48% |
+| 212 | 50224278 | 17746751 | 16718916 | 16934186 | -4.58% |
+| 213 | 79981916 | 24518692 | 24063665 | 23726293 | -3.23% |
+| 214 | 71001291 | 23825217 | 24009560 | 23083530 | -3.11% |
+| 215 | 61905180 | 23354525 | 22981128 | 22750223 | -2.59% |
+| 216 | 73302241 | 21181271 | 20955881 | 20642568 | -2.54% |
+| 217 | 53275462 | 21233699 | 21034277 | 21002685 | -1.09% |
+| 218 | 35855265 | 14975314 | 14776277 | 14920167 | -0.37% |
+| 219 | 54788279 | 18260067 | 17928904 | 18350064 | 0.49% |
+| 220 | 56400390 | 20475009 | 20138102 | 20141042 | -1.63% |
+| **Mean** | 58557361 | 21490693 | 21177589 | 21053171 | -2.04% |
+
+The baseline HTTP run used the app in integrated candidate `49e89dc` with the
+measurement tools from `f15f20e`. The revised HTTP run used the same app with
+only `app/planner.py` replaced. Each HTTP run used temporary data directories,
+loopback ports and the world_2 audit. All 60 HTTP audits passed. The revised
+loss matched the model on every seed. The window-only column comes from the
+in-process model. Use these commands in the integrated `stage-2/` directory with
+the harness interpreter. For the first planner’s HTTP results, use its original
+`app/planner.py` in an isolated checkout.
+
+```console
+python tools/measure_loss.py --local --seeds 201-220
+python tools/sweep.py --seeds 201-220 --jobs 4 --audit --variants B=0,E=0 B=5,E=0 B=5,E=25 B=10,E=0
+python tools/compare_reference.py --seeds 201-203
+540 plans identical; planner time 0.51 s, reference 0.66 s
+python -m pytest -q tests/planner
+974 passed in 5.15s
+python tools/stress_planner.py
+worst 136.0 ms
+```
+
+The randomized tests independently check slot use, released targets, windows,
+freezes, uniqueness and short plans under rule 4. The stress figures cover
+planner execution alone on seven fleet shapes. The slowest had 155681 open exposures.
+
+## Historical measurements at f15f20e
+
+The following results and commands refer to the original stage 2 planner. Reproduce
+them using the earlier revision and its integration setup.
+
 The default policy cut mean loss by **60.7%** across three new quarters served over HTTP.
 This is a local result using generated quarters. It does not predict a particular held score.
 All losses below use §11 and lower is better. Run the commands from `stage-2/` with
 the harness Python. To use another checkout, pass `--sim /path/to/challenges/exposure/test`
 to the quarter tools and set `EXPOSURE_SIM` for pytest.
 
-## HTTP service on independent seeds
+### HTTP service on independent seeds
 
 The first run combined core `81154c9` and planner `b875c7c`. Both processes used their own
 temporary data directories and loopback ports. The command requires the integrated service.
@@ -34,7 +108,7 @@ seed 103: identical plans; loss starting 53979363, improved 19132319
 540 plans identical; planner time 0.58 s, reference 0.73 s
 ```
 
-## Policy selection
+### Policy selection
 
 The first measurement used only the stage 2 starting policy. It walks the complete list of
 exposures in descending weight order. When slots run out, later candidates can still use
@@ -77,7 +151,7 @@ default (`S=100`, equivalent to `SUM=1`) had the lowest mean.
 python tools/sweep.py --seeds 1-5 --jobs 3 --audit --variants S=50 S=75 S=100 S=150 S=200 S=400
 ```
 
-## Timing and invariants
+### Timing and invariants
 
 `python -m pytest -q tests/planner` passed 972 tests in 5.79 s. They cover frozen deployments,
 yanks, ecosystem comparison keys, charging plain upgrades separately, continuing to the end
