@@ -125,9 +125,11 @@ Owner: lead. Later entries may be added by any seat via the lead.
   Adoption is conditional on the verifier's ACCEPT and a re-gate of the planner-dependent checks.
 - **D29 — dashboard tokens and exact integers.** The page renders every integer of
   `GET /summary` and `GET /exposures` from its exact JSON text, so days and `fix_by` beyond
-  2^53 display exactly (L297, L303). The page sends the token as typed and never trims it.
-  Known limitation: the Fetch standard strips leading/trailing HTTP whitespace from header
-  values and refuses non-ASCII bytes. A token that begins or ends with whitespace (valid
-  under §4, "non-empty strings") therefore cannot be sent byte-exact from a browser in the
-  `Authorization` header §5 requires, and the page shows `dashboard-error` for it. Trimming
-  could authenticate a different token, so the page does not trim.
+  2^53 display exactly (L297, L303). Tokens: the Fetch standard strips trailing HTTP
+  whitespace from header values. If the page sent a typed token ending in a space or tab,
+  "<ops token> " would reach the service as the ops token and show the fleet, which breaks
+  L296. So the page keeps its local guard: a token that ends in whitespace shows
+  `dashboard-error` without any request (verified in Chromium against 17f8b61 by the builder;
+  leading-space and Unicode tokens are sent exactly and work). Known limitation: a real ops
+  token that itself ends in whitespace (valid under §4) cannot be used from the page. A
+  separate token-in-body endpoint was rejected as unneeded surface beyond the spec.
