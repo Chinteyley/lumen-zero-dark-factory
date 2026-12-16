@@ -233,7 +233,10 @@ class Model:  # pylint: disable=too-many-instance-attributes
         took = time.perf_counter() - started
         self.plan_seconds += took
         self.slowest = max(self.slowest, took)
-        self.attempts[day] = [(d, p, deployments[d]["packages"][p]) for d, p, _ in upgrades]
+        # The rule checker deliberately supplies invalid moves. Pass them
+        # through unchanged, but only track attempts with a running version.
+        self.attempts[day] = [(d, p, deployments[d]["packages"][p]) for d, p, _ in upgrades
+                              if d in deployments and p in deployments[d]["packages"]]
         return [{"deployment_id": d, **named(p), "version": self.spelling[p, v]}
                 for d, p, v in upgrades]
 

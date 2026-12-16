@@ -5,12 +5,28 @@ import random
 import unittest
 from unittest.mock import patch
 
+import model_loss
 import policy_trial
 from app import planner
 
 
 class RetryRanking(unittest.TestCase):
     p = ("plain", "pkg")
+
+    def test_invalid_upgrades_reach_checker_without_polluting_attempts(self):
+        model = model_loss.Model("improved")
+        model.reset({"deployments": [dict(deployment_id="d", team_id="team",
+                                          criticality=2, windows=[0])]})
+        other = ("plain", "absent")
+        model.deps["d"]["packages"] = {self.p: (1, 0, 0)}
+        target = (2, 0, 0)
+        model.spelling = {(p, target): "2.0.0" for p in (self.p, other)}
+        moves = [("d", other, target), ("missing", self.p, target), ("d", self.p, target)]
+        with patch.dict(os.environ), patch.object(model, "choose", return_value=moves):
+            rows = model.plan(0, 3)
+        self.assertEqual([(r["deployment_id"], model_loss.pkey(r)) for r in rows],
+                         [(d, p) for d, p, _ in moves])
+        self.assertEqual(model.attempts[0], [("d", self.p, (1, 0, 0))])
 
     def setUp(self):
         self.deployments = {
