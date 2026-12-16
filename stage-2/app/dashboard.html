@@ -196,7 +196,11 @@ async function readFleet(opening) {
       headers: {Authorization: "Bearer " + String.fromCharCode(...new TextEncoder().encode(token))}, cache: "no-store", signal, redirect: "error"
     });
     if (!response.ok) throw response;
-    return response.json();
+    // Both endpoints return only integers for numeric fields. Quote those
+    // tokens before JSON.parse rounds them, skipping strings including escapes.
+    const json = await response.text();
+    return JSON.parse(json.replace(/"(?:[^"\\]|\\.)*"|-?\d+/g,
+      token => token.startsWith('"') ? token : '"' + token + '"'));
   }
   try {
     if (!token || /[\x00-\x08\x0a-\x1f\x7f]|[ \t]$/.test(token)) throw {status:401};
