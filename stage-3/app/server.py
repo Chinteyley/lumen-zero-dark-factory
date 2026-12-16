@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -97,9 +98,11 @@ class Handler(BaseHTTPRequestHandler):
             content_type = answer.content_type if isinstance(answer, Raw) else "application/json"
             self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        if data:
-            self.wfile.write(data)
+        # The status line, headers and body leave in one write (D40): a separate small body
+        # write after the headers waits for the client's delayed ACK under Nagle.
+        self._headers_buffer.append(b"\r\n")
+        self._headers_buffer.append(data)
+        self.flush_headers()
 
     def log_message(self, format, *args):  # pylint: disable=redefined-builtin
         """Quiet: no per-request logging."""
@@ -110,6 +113,13 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
     request_queue_size = 256
+
+    def get_request(self):
+        """Every accepted connection sends at once (TCP_NODELAY, D40), so a keep-alive client
+        never waits ~40 ms for Nagle and delayed ACKs on a response."""
+        conn, address = super().get_request()
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        return conn, address
 
 
 def serve(service, port, host="0.0.0.0"):
