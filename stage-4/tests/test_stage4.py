@@ -113,6 +113,29 @@ def test_same_day_amendments_and_scans_in_replayed_tail(c):
     assert not c.exposures()
 
 
+def test_stale_scan_names_minimum_and_preserves_prior_replies(c):
+    from app.service import digest
+    from app.storage import canonical
+
+    assert c.release("2.0.0", day=18)[0] == 201
+    path, body = "/deployments/d1/scans", {"day": 3, "packages": []}
+    status, answer = c.post(path, SCANNER, body, "stale")
+    assert status == 409 and code(answer) == "stale_time"
+    assert answer["error"]["message"] == "day 3 is before day 4"
+    c.restart()
+    assert c.post(path, SCANNER, body, "stale") == (status, answer)
+
+    # The previous stage 4 exporter used the highest day in this refusal.
+    document = c.call("GET", "/_test/export")[1]
+    old = document["records"][-1]["r"]
+    old["error"]["message"] = "day 3 is before day 18"
+    document["digest"] = digest(map(canonical, document["records"]))
+    assert c.call("POST", "/_test/import", body=document)[0] == 204
+    c.restart()
+    assert c.post(path, SCANNER, body, "stale") == (409, old)
+    assert c.post(path, SCANNER, body, "new") == (409, answer)
+
+
 def test_scan_boundary_separate_from_high_water_mark(c):
     assert c.release("1.3.0", day=18)[0] == 201
     assert code(c.scan("d1", day=3)[1]) == "stale_time"
@@ -177,7 +200,10 @@ def test_real_stage3_export_keeps_history_refusals_and_retries(c, tmp_path):
         assert at(c, 2)[1]["risk"] == 180
         assert at(c, 2, 9) == at(c, 2)
         assert c.get("/summary", OPS, "as_of=2&known=8")[0] == 422
-        assert code(c.scan("d1", day=8)[1]) == "stale_time"
+        assert c.post("/deployments/d1/changes", OPS, {"day": 12, "criticality": 3})[0] == 200
+        status, refused = c.scan("d1", day=8)
+        assert status == 409 and code(refused) == "stale_time"
+        assert refused["error"]["message"] == "day 8 is before day 9"
         assert c.get("/advisories/A1", OPS)[1]["advisory"]["amended_day"] is None
         assert c.exposures()[0]["accepted_until"] is None
         document = c.call("GET", "/_test/export")[1]
