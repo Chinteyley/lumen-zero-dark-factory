@@ -1,0 +1,90 @@
+"""The planner's cached input views (S1-CORE-PERF): after any write they must equal views
+built from scratch, and views already handed to a plan must never change afterwards."""
+from __future__ import annotations
+
+import copy
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from helpers import FEED, OPS, Client  # noqa: E402  pylint: disable=wrong-import-position
+
+
+def from_scratch(state, day=0):
+    """The planner inputs built directly from the state, as before caching."""
+    deployments = {d: {"criticality": row["criticality"], "windows": row["windows"],
+                       "packages": dict(row["packages"]),
+                       "frozen": any(a <= day <= b for a, b in row["freezes"])}
+                   for d, row in state.deployments.items()}
+    advisories = {a: {"package": row["package"], "ranges": list(row["parsed"]),
+                      "severity": row["severity"], "likelihood": row["likelihood"],
+                      "published_day": row["published_day"],
+                      "exploited_day": row["exploited_day"]}
+                  for a, row in state.advisories.items()}
+    exposures = sorted(({"deployment_id": d, "advisory_id": a,
+                         "package": state.advisories[a]["package"],
+                         "opened_day": e["opened_day"], "fix_by": e["fix_by"]}
+                        for (d, a), e in state.exposures.items()),
+                       key=lambda e: (e["deployment_id"], e["advisory_id"]))
+    releases = {p: [x for x in v if (p, x) not in state.yanked]
+                for p, v in state.releases.items()}
+    return deployments, advisories, exposures, releases
+
+
+def normalised(inputs):
+    """Inputs with the exposure list in a fixed order (the planner ignores the order)."""
+    deployments, advisories, exposures, releases = inputs
+    return deployments, advisories, sorted(
+        exposures, key=lambda e: (e["deployment_id"], e["advisory_id"])), releases
+
+
+@pytest.fixture
+def c(tmp_path):
+    """A reset service with libz 1.0.0–1.2.0 and A1 published."""
+    client = Client(tmp_path / "data")
+    client.reset()
+    for version in ("1.0.0", "1.1.0", "1.2.0"):
+        client.release(version)
+    client.advise()
+    return client
+
+
+WRITES = [
+    lambda c: c.release("1.3.0"),
+    lambda c: c.release("2.0.0", package="abc"),
+    lambda c: c.scan("d1", libz="1.0.0"),
+    lambda c: c.scan("d2", libz="1.1.0"),
+    lambda c: c.scan("d1", libz="1.2.0"),
+    lambda c: c.scan("d3"),
+    lambda c: c.advise("A2", ranges=[{"introduced": None, "fixed": "1.2.0"}], severity=95),
+    lambda c: c.post("/advisories/A1/exploited", FEED, {"day": 0}),
+    lambda c: c.post("/deployments/d1/changes", OPS, {"day": 0, "criticality": 5}),
+    lambda c: c.post("/deployments/d2/changes", OPS, {"day": 0, "windows": [1]}),
+    lambda c: c.plan(0, 3),
+]
+
+
+def test_cached_views_track_every_write(c):
+    state = c.service.book.state
+    for write in WRITES:
+        handed = state.planner_inputs(0)
+        kept = copy.deepcopy(handed)
+        write(c)
+        state = c.service.book.state
+        assert normalised(state.planner_inputs(0)) == normalised(from_scratch(state))
+        assert handed == kept          # a view given to an earlier plan never changes
+
+
+def test_views_after_restart_and_import(c, tmp_path):
+    for write in WRITES:
+        write(c)
+    before = normalised(c.service.book.state.planner_inputs(0))
+    c.restart()
+    assert normalised(c.service.book.state.planner_inputs(0)) == before
+    _, document = c.call("GET", "/_test/export")
+    other = Client(tmp_path / "other")
+    assert other.call("POST", "/_test/import", body=document)[0] == 204
+    assert normalised(other.service.book.state.planner_inputs(0)) == before
