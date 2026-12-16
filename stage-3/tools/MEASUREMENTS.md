@@ -78,8 +78,8 @@ and advisory counts adjusted for the extra waves. The run at `c6ac06a` checked
 
 ## HTTP integration
 
-The combined tree `4e164bcb7e463e3c6a76dd38f357b4c8d803a13d` comes from
-`git merge-tree --write-tree a59ec28 e477072`. The planner and the service
+The combined tree `1938389ec2ff14213a6a47eac3168fac6d5d26f1` comes from
+`git merge-tree --write-tree bc52d9c e477072`. The planner and the service
 ran together over loopback HTTP, with a separate temporary state directory
 for each policy. These short checks use 12 deployments, 18 base packages,
 20 base advisories, two teams and ten days. All six `world_3.audit` calls
@@ -95,7 +95,7 @@ done
 |---|---:|---:|---:|---:|---:|
 | Standard | 521 | 43107 | 37970 | −11.9% | 1 ms |
 | Shared | 521 | 60928 | 42743 | −29.8% | 1 ms |
-| Staggered | 521 | 47516 | 42975 | −9.6% | 5 ms |
+| Staggered | 521 | 47516 | 42975 | −9.6% | 3 ms |
 
 ## Planner latency
 
@@ -104,12 +104,26 @@ python -m pytest -q tests/planner
 python tools/stress_planner.py
 ```
 
-At `c1b02d7` the planner tests reported `1237 passed in 5.21s`. The stress
-suite measured up to 134.7 ms across both policies. Its largest exposure
+At `bc52d9c` the planner tests reported `1243 passed in 5.56s`. The stress
+suite measured up to 133.4 ms across both policies. Its largest exposure
 case runs 30 packages on each of 300 deployments with 3,000 releases, 600
 advisories and 1,000 available slots. Every advisory affects every deployment.
 Ten sets of three packages must move together, making 9,000 upgrades. The
-reference took 94.6 ms and the default took 116.1 ms on that input.
+reference took 91.9 ms and the default took 116.4 ms on that input.
+
+The chain regression exercises one slot short and an exact fit. Every
+package requires the next one in the chain. Upgrading the last package
+forces all its clients to change in the same plan. With 300 deployments
+running 30 packages with 100 releases each, an infeasible 29-slot plan
+took 8.19 s for the reference and 8.54 s for the default at `c6e34e8`.
+At `bc52d9c`, the two capacities together took 0.20 s for the reference
+and 0.14 s for the default. The search groups eligible versions only when
+they have identical requirements, membership in every incoming range,
+and slot cost. The first version in policy order represents its group.
+
+```console
+python -m pytest -q tests/planner/test_dependency_plans.py -k chain_one_slot --durations=6
+```
 
 A separate regression covers seven clients when one has no newer release.
 The initial default took 1.78 s across 300 deployments. Checking all forced
