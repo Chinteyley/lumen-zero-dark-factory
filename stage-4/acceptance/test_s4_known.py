@@ -128,6 +128,27 @@ def test_refusals_and_replays_do_not_cut(b):                              # D46
     b.compare_all()
 
 
+def test_two_corrections_of_one_day_at_different_cuts(b):                # L552, D46
+    b.adv("A1", ranges=R12, severity=50, day=1)
+    b.scan("d3", {"libz": "2.0.0"}, 2)
+    bump(b, 10)
+    b.scan("d3", {"libz": "1.0.0"}, 4)                    # known from day 10
+    bump(b, 12)
+    b.scan("d3", {"libz": "1.2.0"}, 4)                    # same day, later: known from 12
+    b.scan("d3", {"libz": "2.0.0"}, 6)                    # closes from 6, known from 12
+    bump(b, 14)
+    b.scan("d3", {"libz": "2.0.0"}, 3)                    # opens nothing; known from 14
+    assert b.w.exposures(as_of=5, known=9) == []
+    assert [(r["version"], r["opened_day"]) for r in b.w.exposures(as_of=5, known=10)] == \
+        [("1.0.0", 4)]
+    assert [(r["version"], r["opened_day"]) for r in b.w.exposures(as_of=5, known=12)] == \
+        [("1.2.0", 4)]
+    assert len(b.w.exposures(as_of=7, known=11)) == 1
+    assert b.w.exposures(as_of=7, known=12) == []
+    assert b.w.exposures(as_of=3, known=13) == []
+    b.compare_all()
+
+
 def test_known_hides_a_late_flag(b):                                     # L552, L525
     b.adv("A1", ranges=R12, severity=50, day=1)
     b.scan("d1", {"libz": "1.0.0"}, 1)                     # crit 3
