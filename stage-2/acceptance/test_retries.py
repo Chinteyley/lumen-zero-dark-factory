@@ -69,7 +69,7 @@ def test_replay_of_scan_does_not_undo_later_scan(w):                  # L172, L0
     ok(w.scan("d1", 2, {"libz": "2.0.0"}))
     r2 = w.scan("d1", 1, {"libz": "1.0.0"}, key=k)
     same(r1, r2)
-    assert w.deployment("d1")["packages"] == [{"package": "libz", "version": "2.0.0"}]
+    assert w.deployment("d1")["packages"] == [{"ecosystem": "plain", "package": "libz", "version": "2.0.0"}]
     assert w.deployment("d1")["last_scan_day"] == 2
 
 

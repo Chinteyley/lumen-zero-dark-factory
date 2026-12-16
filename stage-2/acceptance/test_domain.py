@@ -11,7 +11,7 @@ from helpers import err, ok
 
 def test_release_created_and_duplicate(w):                            # L090, L092
     assert ok(w.release("libz", "1.2.0", 0), 201) == {
-        "release": {"package": "libz", "version": "1.2.0", "day": 0}}
+        "release": {"ecosystem": "plain", "package": "libz", "version": "1.2.0", "day": 0}}
     err(w.release("libz", "1.2.0", 0), 409, "already_released")
     err(w.release("libz", "1.2.0", 3), 409, "already_released")
     ok(w.release("libx", "1.2.0", 3), 201)                       # same version, other package
@@ -24,7 +24,7 @@ def test_package_exists_once_released(w):                             # L091, L1
     err(w.scan("d1", 0, {"libz": "1.0.1"}), 409, "unknown_release")
     err(w.scan("d1", 0, {"libz": "1.0.0", "libq": "1.0.0"}), 409, "unknown_release")
     # the refused scan left the previous one in place (L001)
-    assert w.deployment("d1")["packages"] == [{"package": "libz", "version": "1.0.0"}]
+    assert w.deployment("d1")["packages"] == [{"ecosystem": "plain", "package": "libz", "version": "1.0.0"}]
 
 
 # --- §7 advisories ----------------------------------------------------------------------
@@ -36,7 +36,7 @@ def test_advisory_created_echo_and_get(w):                            # L100, L1
                        {"introduced": "3.0.0", "fixed": None}],
             "severity": 75, "likelihood": 120, "day": 3}
     r = ok(w.feed.post("/advisories", body), 201)
-    want = {"advisory": {"advisory_id": "A1", "package": "libz", "ranges": body["ranges"],
+    want = {"advisory": {"advisory_id": "A1", "ecosystem": "plain", "package": "libz", "ranges": body["ranges"],
                          "severity": 75, "likelihood": 120, "published_day": 3,
                          "exploited_day": None}}
     assert r == want
@@ -71,9 +71,9 @@ def test_publication_opens_exposures(w):                              # L109, L1
        201)
     ex = w.exposures()
     assert ex == [
-        {"deployment_id": "d1", "advisory_id": "A1", "package": "libz", "version": "1.0.0",
+        {"deployment_id": "d1", "advisory_id": "A1", "ecosystem": "plain", "package": "libz", "version": "1.0.0",
          "opened_day": 5, "fix_by": 35, "exploited": False, "overdue": False},
-        {"deployment_id": "d3", "advisory_id": "A1", "package": "libz", "version": "1.0.0",
+        {"deployment_id": "d3", "advisory_id": "A1", "ecosystem": "plain", "package": "libz", "version": "1.0.0",
          "opened_day": 5, "fix_by": 35, "exploited": False, "overdue": False},
     ]
 
@@ -89,10 +89,10 @@ def test_deployment_record_before_and_after_scan(w):                  # L114, L1
     w.ok_release("a", "3.0.0")
     r = ok(w.scan("d2", 4, {"libz": "1.0.0", "a1": "0.2.0", "a": "3.0.0", "a-b": "0.1.0"}))
     want = {"deployment_id": "d2", "team_id": "t2", "criticality": 5, "windows": [0, 3],
-            "packages": [{"package": "a", "version": "3.0.0"},
-                         {"package": "a-b", "version": "0.1.0"},
-                         {"package": "a1", "version": "0.2.0"},
-                         {"package": "libz", "version": "1.0.0"}],
+            "packages": [{"ecosystem": "plain", "package": "a", "version": "3.0.0"},
+                         {"ecosystem": "plain", "package": "a-b", "version": "0.1.0"},
+                         {"ecosystem": "plain", "package": "a1", "version": "0.2.0"},
+                         {"ecosystem": "plain", "package": "libz", "version": "1.0.0"}],
             "last_scan_day": 4}
     assert r == {"deployment": want}
     assert w.deployment("d2") == want
@@ -104,7 +104,7 @@ def test_scan_replaces_and_empty_runs_nothing(w):                     # L111, L0
     w.ok_release("libq", "1.0.0")
     ok(w.scan("d1", 1, {"libz": "1.0.0", "libq": "1.0.0"}))
     ok(w.scan("d1", 2, {"libz": "1.1.0"}))
-    assert w.deployment("d1")["packages"] == [{"package": "libz", "version": "1.1.0"}]
+    assert w.deployment("d1")["packages"] == [{"ecosystem": "plain", "package": "libz", "version": "1.1.0"}]
     r = ok(w.scan("d1", 3, {}))
     assert r["deployment"]["packages"] == [] and r["deployment"]["last_scan_day"] == 3
 

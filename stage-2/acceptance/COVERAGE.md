@@ -1,14 +1,26 @@
-# Stage 1 acceptance — ledger coverage
+# Stage 2 acceptance — ledger coverage
 
-Black-box tests written from `stage-1/LEDGER.md` and `stage-1/DECISIONS.md` (not from the
-sample checks). Abbreviations: `C` = test_contract.py, `D` = test_domain.py, `P` =
-test_plans.py, `R` = test_retries.py, `T` = test_transfer_model.py, `K` =
-test_concurrency_durability.py, `V` = test_volume.py. `[restart]` tests run only through
-`run.sh` (RESTART_CMD = `docker restart --signal KILL`); `V` needs `ACCEPT_VOLUME=1`.
+Black-box tests written from `stage-2/LEDGER.md` and `stage-2/DECISIONS.md` (not from the
+sample checks). The stage-1 suite is carried forward with every record that names a package
+expecting `"ecosystem": "plain"` beside it (D18); `model.py` is the stage-2 model (ecosystems,
+slots, yanks, freezes, starting policy) and `versions.py` the four-ecosystem version oracle
+(cross-checked pair by pair against the simulator's order: 0 differences).
 
-How to run: `stage-1/acceptance/run.sh <repo-root>` (builds `stage-1/Dockerfile`, starts it
-with `--cpus 2 --memory 3g -e PORT=8080`, runs everything). Against a running service:
-`BASE_URL=http://127.0.0.1:<port> .venv/bin/python -m pytest stage-1/acceptance`.
+Abbreviations: `C` = test_contract.py, `D` = test_domain.py, `P` = test_plans.py, `R` =
+test_retries.py, `T` = test_transfer_model.py, `K` = test_concurrency_durability.py, `V` =
+test_volume.py; stage 2: `SV` = test_s2_versions.py, `SE` = test_s2_ecosystems.py, `SP` =
+test_s2_plans.py, `SY` = test_s2_yanks_freezes.py, `ST` = test_s2_transfer.py, `SR` =
+test_s2_random.py, `SD` = test_s2_dashboard.py. `[restart]` tests run only through `run.sh`
+(RESTART_CMD = `docker restart --signal KILL`); `V` needs `ACCEPT_VOLUME=1`; `[stage1]` needs
+STAGE1_URL (run.sh starts `<repo>/stage-1` unless `ACCEPT_STAGE1=0`); `[starting]` needs
+`DOCKER_ENV=PLANNER_POLICY=starting` (sets `ACCEPT_STARTING=1`); `SD` uses Playwright
+Chromium from the harness venv.
+
+How to run: `stage-2/acceptance/run.sh <repo-root>` (builds `stage-2/Dockerfile`, starts it
+with `--cpus 2 --memory 3g -e PORT=8080`, starts stage-1 for the import tests, runs
+everything). Starting policy: `DOCKER_ENV=PLANNER_POLICY=starting stage-2/acceptance/run.sh
+<repo-root> test_s2_plans.py test_s2_random.py`. Against a running service:
+`BASE_URL=http://127.0.0.1:<port> STAGE1_URL=... .venv/bin/python -m pytest stage-2/acceptance`.
 
 | Line | Covered by |
 |---|---|
@@ -17,9 +29,9 @@ with `--cpus 2 --memory 3g -e PORT=8080`, runs everything). Against a running se
 | L003 | P::test_plan_respects_windows, P::test_plan_uses_windows_changed_same_day, Model.check_plan in T::test_randomized_against_model and V |
 | L004 | P::test_plan_unknown_package_versions_from_other_packages, Model.check_plan |
 | L005 | P::test_plan_only_newer_released_versions, P::test_plan_unknown_package_versions_from_other_packages, Model.check_plan |
-| L006 | P::test_plan_slot_limit_and_one_per_package, P::test_plan_shape_and_one_per_day (slots 0), Model.check_plan |
+| L006 | [S2] SP::test_plain_upgrades_take_a_slot_each, SP::test_upgrades_to_one_version_share_a_slot, Model.check_plan (slots) in SP, SR, T, V; P::test_plan_slot_limit_and_one_per_package |
 | L007 | P::test_plan_slot_limit_and_one_per_package (3 advisories on one package → one upgrade), Model.check_plan |
-| L008 | P::test_plan_slot_limit_and_one_per_package (fill to 6), P::test_plan_fill_rule_counts_any_closing_version, P::test_plan_fill_after_carrying_out, P::test_plan_without_upgrade_carry_out_keeps_exposure, Model.check_plan (every plan in T and V: fewer than slots ⇒ no closable pair left) |
+| L008 | [S2] see L253; P::test_plan_slot_limit_and_one_per_package, P::test_plan_fill_rule_counts_any_closing_version, P::test_plan_fill_after_carrying_out, Model.check_plan in every SP/SR/T/V plan |
 | L009 | D::test_exposure_close_and_reopen_is_new, D::test_change_does_not_move_fix_by_but_changes_weight, D::test_exposure_continues_within_range, T (opened/fix_by compared each day) |
 | L010 | K::test_concurrent_plans_same_day_one_wins, K::test_concurrent_mixed_days_stale_consistency, K::test_concurrent_token_rotation_one_survivor, K::test_50_concurrent_identical_key_one_effect |
 | L011 | C::test_large_day_values, D::test_summary_exact_big_arithmetic (risk 15,000,000 as an integer) |
@@ -38,7 +50,7 @@ with `--cpus 2 --memory 3g -e PORT=8080`, runs everything). Against a running se
 | L032 | C::test_stale_time_changes_nothing_and_equal_day_ok, C::test_order_stale_before_state, C::test_token_stale, D::test_exploited_flag, D::test_change_applies_and_sorts_windows, P::test_plan_shape_and_one_per_day |
 | L033 | C::test_refusals_do_not_raise_day, C::test_day_rises_with_any_accepted_change, K::test_concurrent_mixed_days_stale_consistency |
 | L034 | P::test_plan_respects_windows (days 8, 10, 14), P::test_plan_uses_windows_changed_same_day |
-| L035 | C::test_bad_version_grammar_is_422 (25 bad strings + 5 non-strings, in releases, ranges and scans), C::test_good_versions_accepted |
+| L035 | C::test_bad_version_grammar_is_422 (25 bad strings + 5 non-strings, in releases, ranges and scans), C::test_good_versions_accepted | — [S2] plain only; other ecosystems L210-L245
 | L036 | C::test_numeric_version_order (1.9.0 < 1.10.0, 9-digit components), T (versions 1.9.0/1.10.0/2.0.10/10.0.0) |
 | L037 | C::test_bad_version_grammar_is_422 |
 | L038 | C::test_bad_ranges (missing key, extra key, non-object — D3), C::test_range_null_null_and_multiple_ranges |
@@ -147,8 +159,99 @@ with `--cpus 2 --memory 3g -e PORT=8080`, runs everything). Against a running se
 | L184 | Justification: the format is the service's own; no test reads inside the document |
 | L185 | T::test_import_garbage_is_422_and_changes_nothing (9 documents), T::test_import_of_a_mangled_export_is_422 |
 | L186 | T::test_import_durable_across_restart [restart] |
-| L190 | Justification: the starting policy is a baseline, not a requirement; the specialist's `PLANNER_POLICY=starting` is measured by their loss tools, not by this suite |
-| L191 | Justification: rule safety (L003–L008) is checked by Model.check_plan on every plan in T and V; the loss comparison is the harness held-quarter score, reported at the gate |
+| L190 | [S2] superseded by L310-L313: SP::test_starting_policy_* and SR (every plan == model.starting_plan) [starting] |
+| L191 | Justification: rule safety is checked by Model.check_plan on every plan in SP, SR, T and V; the loss comparison (L314) is the harness held-quarter score, reported at the gate |
+
+## Stage 2 lines
+
+| Line | Covered by |
+|---|---|
+| L200 | SE::test_ecosystem_values_validated_everywhere (only the four), SV (all four parametrized) |
+| L201 | SE::test_same_name_in_two_ecosystems_is_two_packages, SE::test_releases_and_advisories_per_ecosystem_independent, SV::test_release_of_same_version_in_another_spelling_is_409 (same text, other ecosystem → 201) |
+| L202 | SE::test_absent_ecosystem_means_plain, carried C/D/P/R/T tests (no `ecosystem` sent → plain records) |
+| L203 | SE::test_ecosystem_values_validated_everywhere (null, "", Plain, WREN, npm, spaces, 1, true, list, object × release, advisory, scan entry, yank; D17) |
+| L204 | SE::test_same_name_in_two_ecosystems_is_two_packages (scan listing, advisory matching, one upgrade per deployment+package), SV::test_unreleased_in_this_ecosystem_is_unknown_release, SE::test_releases_and_advisories_per_ecosystem_independent |
+| L205 | SE::test_records_carry_ecosystem_beside_package (release, advisory POST/GET/exploited, deployment, exposure for ops and team, plan upgrade, yank), carried D/P tests with `plain` (D18), SR (records == model) |
+| L206 | SE::test_packages_order_ecosystem_then_name, SR (deployment == model) |
+| L207 | SE::test_exposures_ecosystem_filter (×4, with deployment_id, limit, after, team), SE::test_has_more_with_ecosystem_filter, SR (filtered list == model each day) |
+| L208 | SE::test_exposures_bad_ecosystem_422 (6 values incl. empty), SE::test_exposures_repeated_ecosystem_422, SE::test_exposures_precedence_404_before_ecosystem_422 (D19) |
+| L210 | SV::test_order_through_range_bounds, SV::test_order_through_exposures (×4) |
+| L211 | SV::test_bad_versions_are_422_everywhere (release, both range bounds, scan incl. unreleased package, yank; ×4), SV::test_version_length_limit_64 (64 ok / 65 → 422 ×3 ecosystems × 4 places), SV::test_version_of_another_ecosystem_is_422 |
+| L212 | SV::test_order_through_range_bounds (introduced must be older in the advisory's ecosystem), SV::test_range_same_version_differently_written_is_422 |
+| L213 | SV::test_order_through_range_bounds (same version → 422), SV::test_release_of_same_version_in_another_spelling_is_409 |
+| L214 | SV::test_release_of_same_version_in_another_spelling_is_409, SV::test_scan_in_another_spelling_is_accepted_and_kept, SY::test_yank_answer_names_the_release_as_released, SY::test_yank_already_yanked_in_any_spelling, SP::test_yank_in_another_spelling_blocks_plans |
+| L215 | SV::test_scan_in_another_spelling_is_accepted_and_kept (deployment + exposure text follow the latest scan, exposure continues, D4), SV::test_good_versions_accepted_everywhere (release/range/scan echo), SP::test_plan_writes_the_release_text, SR (deployment/exposure text == model) |
+| L216 | SV BAD lists (leading zeros, 10 digits in plain/wren/heron/epochs), SV GOOD (`0`, 9 digits) |
+| L217 | SV::test_order_through_range_bounds (wren `B` < `a`, `a` < `a-b`), SE::test_packages_order_ecosystem_then_name |
+| L220 | SV (plain GOOD/BAD/ORDER), carried C::test_bad_version_grammar_is_422 |
+| L221 | SV::test_good_versions_accepted_everywhere[wren] (all four spec examples) |
+| L222 | SV BAD wren (`01.0.0`, `1.0`, `1.0.0.0`) |
+| L223 | SV BAD wren (`1.0.0-`, `1.0.0+`, `1.0.0-a..b`, `1.0.0-.a`, `1.0.0-a.`, `1.0.0+a+b`, `_`, non-ASCII); GOOD (`1.0.0--`, `1.0.0+-`, `1.0.0-a-b`) |
+| L224 | SV BAD wren (`1.0.0-01`, `1.0.0-00`, `1.0.0-rc.01`, 10-digit identifier), GOOD (`1.0.0+01`, `1.0.0-0a`, `1.0.0-0`) |
+| L225 | SV::test_order_through_range_bounds[wren] (`1.9.0` < `1.10.0`, `0.9.9`) |
+| L226 | SV::test_order_through_range_bounds[wren] (`1.0.0-rc.1` < `1.0.0`) |
+| L227 | SV::test_order_through_range_bounds[wren] (`-2` < `-10` numeric; `-B` < `-a` strings; alphanumeric `-a`, `-0a` < numeric `-1`) |
+| L228 | SV::test_order_through_range_bounds[wren] (`-a` < `-a.1` < `-a.1.0`, `-a` < `-a.b`) |
+| L229 | SV::test_order_through_range_bounds[wren] (`1.0.0` == `1.0.0+z`), SV::test_release_of_same_version_in_another_spelling_is_409[wren] |
+| L230 | SV::test_good_versions_accepted_everywhere[heron] (all six spec examples) |
+| L231 | SV::test_order_through_range_bounds[heron] (`0!2.0` == `2.0`, `1!0` > `10.0`), SV BAD (`01!1.0`, `!2.0`, `1!`) |
+| L232 | SV GOOD `1.2.3.4.5`, BAD `1.2.3.4.5.6`, `1.0.0.0.0.0` |
+| L233 | SV BAD heron (`2.0.rc1`, `2.0post1`, `2.0rc`, `2.0a01`, `2.0rc1.post1`, `2.0.dev`, `2.0dev0`, `2.0a1b1`, `2.0c1`, `2.0+local`, `2.0RC1`) |
+| L234 | SV::test_order_through_range_bounds[heron] (`1!0.1` newest) |
+| L235 | SV::test_order_through_range_bounds[heron] (`2` == `2.0` == `2.0.0`; `1.9` < `1.10`; `2.0.1` > `2.0.0.0.1`), SV::test_release_of_same_version_in_another_spelling_is_409[heron] |
+| L236 | SV::test_order_through_range_bounds[heron] (`.dev` < `a` < `b` < `rc` < none < `.post`), SV::test_release_order_free_and_newer_by_ecosystem_order |
+| L237 | SV::test_order_through_range_bounds[heron] (`a2` < `a10`, `.post1` < `.post10`, `.dev0` < `.dev1`) |
+| L240 | SV::test_good_versions_accepted_everywhere[crane] (all four spec examples) |
+| L241 | SV::test_order_through_range_bounds[crane] (`0:1.0` == `1.0`, `1:0.1` newest), SV BAD (`01:1.0`, 10-digit epoch) |
+| L242 | SV BAD crane (`a1`, `1-2-3`, `1.0-`, `-1`, `1:`, `_`, `:` in parts, 10-digit runs in upstream and revision); GOOD (leading zeros `000000001`, `007-007`, `1A.z~+-0`) |
+| L243 | SV::test_order_through_range_bounds[crane] (`1.0` == `1.0-0`), SV::test_release_of_same_version_in_another_spelling_is_409[crane] |
+| L244 | SV::test_order_through_range_bounds[crane] (epoch, then upstream, then revision: `1.0-1~` < `1.0-1`, `1.0-a` > `1.0-1`) |
+| L245 | SV::test_order_through_range_bounds[crane] (`~` < end < letters < `.` < `+`; `1.0` < `1.0.0` < ...; `01` == `1`; `1.0Z` < `1.0z`) |
+| L250 | SP::test_upgrades_to_one_version_share_a_slot (×3: 3 upgrades in 1 slot forced by rule 4 with 2 slots), SP::test_spec_example_slots, SR (Model.slot_ids) |
+| L251 | SP::test_plain_upgrades_take_a_slot_each (exactly 2 of 3 with 2 slots) |
+| L252 | SP::test_plain_upgrades_take_a_slot_each (slots 0), SP::test_slots_mixed_count, Model.check_plan everywhere |
+| L253 | SP::test_upgrades_to_one_version_share_a_slot, SP::test_slots_mixed_count, SP::test_spec_example_slots, Model.check_plan (fewer slots ⇒ no closable pair) in SP/SR/T/V |
+| L254 | SP::test_spec_example_slots (the model counts the example 2 then 3 slots; service plan checked) |
+| L255 | SE::test_records_carry_ecosystem_beside_package (exact upgrade), SP::test_plan_writes_the_release_text (D20), Model.check_plan (keys and released text) |
+| L260 | SY::test_yank_answer_names_the_release_as_released (exact answers ×4 ecosystems, 200, day raised) |
+| L261 | SY::test_yank_answer_names_the_release_as_released (`2.0.0` → `2.0`, `0:1.0` → `1.0-0`, `1.0.0` → `1.0.0+b7`) |
+| L262 | SY::test_yank_unknown_release (never, other ecosystem, other version, other package) |
+| L263 | SY::test_yank_already_yanked_in_any_spelling |
+| L264 | SY::test_yank_retries (replay after later day, reuse other body/path, stored unknown_release/already_yanked, per-caller), SY::test_yank_check_order (missing/empty/201-char key) |
+| L265 | SP::test_no_upgrade_to_a_yanked_release, SP::test_yank_in_another_spelling_blocks_plans, SR (Model.check_plan: no yanked target) |
+| L266 | SY::test_scan_may_report_a_yanked_release |
+| L267 | SY::test_yank_permissions, SY::test_yank_body_422 (15), SY::test_yank_malformed_body_422, SY::test_yank_check_order (D23: body, key, stale, unknown_release, already_yanked) |
+| L270 | SY::test_freeze_created_by_ops_and_own_team (exact answers) |
+| L271 | SY::test_freeze_body_422 (18 variants for ops and team), SY::test_freeze_created_by_ops_and_own_team (from == day, until == from) |
+| L272 | SY::test_freeze_unknown_or_foreign_deployment_404, SY::test_freeze_permissions, SY::test_freeze_check_order (D22: body, key, stale before 404; 404 stored) |
+| L273 | SY::test_freeze_retries (replay, reuse, per caller, kept across token rotation, stored stale_time) |
+| L274 | SP::test_frozen_deployment_gets_no_upgrade (inclusive bounds, several freezes), SR (random freezes) |
+| L275 | SP::test_frozen_deployment_gets_no_upgrade, SP::test_frozen_whatever_its_windows_and_rule4_ignores_it, SP::test_freeze_after_the_plan_does_not_change_it (D24), SR |
+| L280 | ST::test_stage1_export_imports_into_stage2 [stage1] (the export of a running stage-1 service, imported as sent) |
+| L281 | ST::check_stage1_import: records read as `plain`, opened_day/fix_by kept, stale_time, already_planned, already_released, already_exploited, token_taken, old tokens 401 [stage1] |
+| L282 | ST::check_stage1_import: every stored stage-1 response replayed with equal status and bytes (no `ecosystem` added) [stage1] |
+| L283 | ST::test_stage2_export_import_keeps_yanks_and_freezes, ST::test_stage2_export_mangled_422, ST::test_stage1_import_then_stage2_export_reimports, ST::test_stage1_export_mangled_is_422_and_changes_nothing, SR::test_randomized_stage2_with_import_midway |
+| L290 | SD::test_dashboard_served_without_token (200 text/html; charset=utf-8, with and without a token) |
+| L291 | SD::test_dashboard_flow_in_browser (every browser request goes to the service's origin) |
+| L292 | SD::test_dashboard_flow_in_browser (every listed data-testid present) |
+| L293 | SD::test_dashboard_flow_in_browser (`input` of type text/password) |
+| L294 | SD::test_dashboard_flow_in_browser |
+| L295 | SD::test_dashboard_flow_in_browser (refresh after a new advisory shows it; token and filter kept) |
+| L296 | SD::test_dashboard_flow_in_browser (team, feed, scanner, unknown, empty tokens; after a success too), SD::test_dashboard_rotated_ops_token |
+| L297 | SD::expect_fleet (five values == GET /summary), SD::test_dashboard_empty_fleet_and_after_reset |
+| L298 | SD::test_dashboard_flow_in_browser (`SELECT`, five option values, each choice shows its rows) |
+| L299 | SD::expect_fleet (container children == first 50 of GET /exposures in order, 64 exposures exist), SD::test_dashboard_empty_fleet_and_after_reset |
+| L300 | SD::expect_fleet (row visible) |
+| L301 | SD::expect_fleet (`heron libz` form) |
+| L302 | SD::expect_fleet (versions scanned in non-release spellings) |
+| L303 | SD::expect_fleet |
+| L304 | SD::expect_fleet (exploited, overdue, open; exploited+overdue → exploited) |
+| L305 | SD::test_dashboard_flow_in_browser (nothing visible before open, nothing after failed opens) |
+| L310 | SP::test_starting_policy_slots_and_pass_over, SP::test_starting_policy_never_yanked_or_frozen, SR (every plan) [starting] |
+| L311 | SP::test_starting_policy_slots_and_pass_over (oldest closing version that fits; joins a slot) [starting] |
+| L312 | SP::test_starting_policy_slots_and_pass_over (passed over, walk continues) [starting] |
+| L313 | SP::test_starting_policy_never_yanked_or_frozen (`1.1.0+b7` as released), SR [starting] |
+| L314 | Justification: a loss comparison over world_2 quarters; checked at the gate by the harness held-quarter score of the default policy (and the specialist's loss tools); rule safety by Model.check_plan here |
 
 ## Later decisions (main @ 73c0f5f)
 
