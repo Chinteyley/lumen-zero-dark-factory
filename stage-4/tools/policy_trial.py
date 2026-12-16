@@ -1,8 +1,8 @@
-"""Single-process policy experiment on Stage 3 quarters.
+"""Single-process policy experiment on Stage 4 quarters.
 
 Run the simulator's plan checks and loss accounting for every day. Skip the
 display comparisons and end-of-day history copies (covered by HTTP tests).
-Cache advisory matches per release until the next publication.
+Cache advisory matches per release until a publication, amendment or withdrawal.
 """
 from __future__ import annotations
 
@@ -17,35 +17,54 @@ from pathlib import Path
 import model_loss
 from app import planner
 
+VARIANTS = ("checkout", "horizon14", "shared75", "group", "likelihood50", "likelihood10")
 
-def load_reference(rev):
+
+def load_reference(rev, variant=None):
+    """Reproduce one change to a trusted Git revision without editing the checkout."""
     source = subprocess.check_output(
-        ["git", "show", rev + ":stage-3/app/planner.py"], cwd=Path(__file__).parent)
+        ["git", "show", rev + ":stage-4/app/planner.py"], cwd=Path(__file__).parent, text=True)
+    if variant in ("shared75", "group"):
+        # The original shared discount was an inline integer division.
+        if source.count("gain //= 2") != 1:
+            raise ValueError("This revision lacks the original shared discount")
+        expression = ("gain = gain * 3 // 4" if variant == "shared75" else
+                      "gain = gain * len(group) // (len(group) + 2)")
+        source = source.replace("gain //= 2", expression)
     mod = types.ModuleType("reference")
     exec(compile(source, rev + "/planner.py", "exec"), mod.__dict__)
+    if variant == "horizon14":
+        mod.HORIZON = 14
+    if variant in ("likelihood50", "likelihood10"):
+        mod.LIKELIHOOD_PERCENT = int(variant.removeprefix("likelihood"))
     return mod
 
 
 def trial(quarter, policy, diagnose=False):
-    import world_1
-    import world_3
+    import world_4
 
-    class Trial(world_3.World):
+    class Trial(world_4.World):
+        def retell(self, advisory, told=False):
+            # A new publication also changes the by_package count immediately,
+            # before World.retell is called. Drop stale revisions before retelling.
+            matches.pop(self.key_of(advisory), None)
+            return super().retell(advisory, told)
+
+        def rows_at(self, day):
+            return []  # No historical read audit in a policy trial.
+
         def holding(self, deployment_id, packages):
             held = {}
             for p, v in (packages or {}).items():
-                key = p, v, len(self.by_package.get(p, ()))
-                if key not in matches:
-                    matches[key] = super().holding(deployment_id, {p: v})
-                held.update(matches[key])
+                versions = matches.setdefault(p, {})
+                key = v, len(self.by_package.get(p, ()))
+                if key not in versions:
+                    versions[key] = super().holding(deployment_id, {p: v})
+                held.update(versions[key])
             return held
 
         def compare(self):
             pass  # No read-side benchmarking in this experiment.
-
-        def step(self):
-            # The base step calls the Stage 3 rule checks via self.plan.
-            return world_1.World.step(self)
 
     matches = {}
     model = model_loss.Model("improved")
@@ -62,12 +81,14 @@ def trial(quarter, policy, diagnose=False):
             model_loss.planner = original
         if diagnose:
             for (d, a), opened in world.began.items():
+                if world.until(d, a, day) is not None:
+                    continue
                 adv = world.advisories[a]
                 key = world.key_of(adv)
-                cost = world_1.weight(world.criticality(d, day), adv["severity"],
-                                      adv["exploited_day"], day, world.due(a, opened, day))
+                cost = world_4.weight(world.criticality(d, day), adv["severity"],
+                                      world.exploited_day(a, True), day, world.due(a, opened, day))
                 stats["waves" if adv["package"] not in base else adv["ecosystem"]] += cost
-                if adv["exploited_day"] is not None:
+                if world.exploited_day(a, True) is not None and world.exploited_day(a, True) <= day:
                     stats["exploited"] += cost
                 if day > world.due(a, opened, day):
                     stats["overdue"] += cost
@@ -81,22 +102,25 @@ def trial(quarter, policy, diagnose=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ref", default="6a67ce5")
+    parser.add_argument("--ref", default="3fb5c59")
+    parser.add_argument("--variant", choices=VARIANTS, default="checkout",
+                        help="compare the checkout or one experimental change to --ref")
     parser.add_argument("--seeds", default="301")
-    parser.add_argument("--profiles", default="standard,shared,staggered")
+    parser.add_argument("--profiles", default="standard,shared,staggered,interrupted")
     parser.add_argument("--sim", default=str(model_loss.DEFAULT_SIM))
     parser.add_argument("--diagnose", action="store_true")
     parser.add_argument("--largest", action="store_true")
     parser.add_argument("--only", choices=["reference", "candidate"])
     args = parser.parse_args()
     sys.path.insert(0, args.sim)
-    import world_3
+    import world_4
 
     policies = []
     if args.only != "candidate":
         policies.append(("reference", load_reference(args.ref)))
     if args.only != "reference":
-        policies.append(("candidate", planner))
+        candidate = planner if args.variant == "checkout" else load_reference(args.ref, args.variant)
+        policies.append((args.variant, candidate))
 
     def change(values):
         if len(values) == 1 or not values[0]:
@@ -105,10 +129,10 @@ def main():
 
     print("profile seed", *(p[0] for p in policies), "change last-policy-peak")
     for profile in args.profiles.split(","):
-        sizes = world_3.largest(profile) if args.largest else {}
+        sizes = world_4.largest(profile) if args.largest else {}
         results = []
         for seed in model_loss.seeds(args.seeds):
-            quarter = world_3.make_quarter(seed, profile=profile, **sizes)
+            quarter = world_4.make_quarter(seed, profile=profile, **sizes)
             losses = []
             for name, policy in policies:
                 loss, slowest, stats = trial(quarter, policy, args.diagnose)

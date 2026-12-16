@@ -1,4 +1,5 @@
 """Stage 4 planner checks independent of the HTTP service and simulator."""
+import random
 import sys
 import unittest
 from pathlib import Path
@@ -72,6 +73,39 @@ class AcceptedRisk(unittest.TestCase):
         for policy in (planner.starting_policy, planner.improved_policy):
             self.assertEqual(self.plan(policy, 1, requires), [])
             self.assertEqual({p for _, p, _ in self.plan(policy, 2, requires)}, {self.p, client})
+
+    def test_compare_all_targets_to_direct_scoring(self):
+        """Check the interval sweep against enumerating releases in mixed cases."""
+        rng = random.Random(657)
+        versions = self.releases[self.p] = list(range(1, 12))
+        for case in range(200):
+            self.advisories.clear()
+            self.rows.clear()
+            owed = {}
+            fresh = {}
+            for i in range(10):
+                ranges = [tuple(sorted(rng.sample(versions, 2))) for _ in range(3)]
+                severity = rng.randint(0, 100)
+                due = planner.days_to_fix(severity)
+                self.advisories[i] = dict(package=self.p, ranges=ranges, severity=severity,
+                                          likelihood=0, exploited_day=None)
+                if planner.inside(1, ranges):
+                    accepted = rng.choice((True, False))
+                    self.rows.append(dict(deployment_id="first", advisory_id=i, package=self.p,
+                                          opened_day=0, fix_by=due, accepted=accepted))
+                    if not accepted:
+                        owed[i] = planner.credit(severity, 0, None, due, 35, planner.HORIZON)
+                else:
+                    fresh[i] = planner.credit(severity, 0, None, 35 + due, 35, planner.HORIZON)
+            scores = []
+            for v in versions[1:]:
+                covered = {i for i, a in self.advisories.items() if planner.inside(v, a["ranges"])}
+                closed = owed.keys() - covered
+                if closed:
+                    scores.append((sum(owed[i] for i in closed)
+                                   - sum(fresh[i] for i in fresh.keys() & covered), v))
+            expected = [("first", self.p, max(scores)[1])] if scores else []
+            self.assertEqual(self.plan(planner.improved_policy), expected, case)
 
 
 if __name__ == "__main__":
