@@ -243,3 +243,17 @@ Owner: lead. Later entries may be added by any seat via the lead.
   Each exposure dict gains `"accepted": bool` (accepted on the plan's day, L565); its `fix_by`
   is computed from the current severity (L536). The planner treats accepted exposures as
   weight 0 and does not count them for rule 4 (L568); the core's rule-3 re-check is unchanged.
+- **D50 — planner seam extension: recent attempts (specialist #2, retry policy).** `make_plan`
+  keeps seven arguments. Every deployment view on plan day `d` gains three optional fields:
+  `team_id` (str); `last_scan_day` (int or None: the highest scan day known now); and
+  `recent_attempts`, a dict `{package_key: (plan_day, version_key)}`. For each package of the
+  deployment upgraded by the plans of `d-2` or `d-1`, take the latest such plan and record the
+  version key the deployment ran immediately before that plan, by moment order as known when
+  the plan was accepted. The map is empty when there are none. The core records that
+  reference when it accepts a plan, normal or forced replay, and never rewrites it after a
+  late scan. The planner keeps today's behaviour when the fields are absent, and the starting
+  policy ignores them. All three facts come from requests the service accepted earlier.
+  Evidence: on fresh seeds 621-625 mean model loss fell 4.590% standard, 0.498% shared,
+  0.851% staggered and 5.269% interrupted (2.984% pooled), after wins on seeds 611-613.
+  9,000 plans passed the rule checks; the slowest took 168.1 ms. The verifier must confirm it
+  before the merge.
