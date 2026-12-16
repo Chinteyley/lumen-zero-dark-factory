@@ -171,3 +171,28 @@ def test_paid_companion_must_be_considered_even_with_equivalent_older_release():
     needs = {q: {1: [(p, (None, 2))], 2: [(p, (2, None))], 3: [(p, (2, None))]}}
     assert planner.starting_policy(0, 2, *state, {p: [2], q: [2, 3]}, needs) == [
         ("a", q, 3), ("b", p, 2), ("b", q, 3)]
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("length,versions,count", [(5, 30, 1), (12, 5, 1), (30, 100, 300)])
+def test_chain_one_slot_short_and_exact_fit(policy, length, versions, count):
+    """Every old client blocks moving its dependency until the client also moves."""
+    from time import perf_counter
+
+    packages = [("wren", f"p{i:02d}") for i in range(length)]
+    releases = {p: list(range(1, versions + 1)) for p in packages}
+    needs = {p: {v: ((q, (1, 2) if v == 1 else (2, None)),) for v in releases[p]}
+             for p, q in zip(packages, packages[1:])}
+    running = {str(i): dict.fromkeys(packages, 1) for i in range(count)}
+    state = inputs(running, [(packages[-1], 2)])
+    for capacity in (length - 1, length):
+        start = perf_counter()
+        plan = policy(0, capacity, *state, releases, needs)
+        elapsed = perf_counter() - start
+        if capacity < length:
+            assert plan == []
+        else:
+            assert len(plan) == length * count
+            assert all(v >= 2 for _, _, v in plan)
+            assert legal(running, {(d, p): v for d, p, v in plan}, capacity, needs)
+        assert elapsed < 0.8, f"{policy.__name__} took {elapsed:.3f}s with {capacity} slots"

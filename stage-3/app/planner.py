@@ -439,7 +439,7 @@ class _Plan:
         self.output = []
         self.releases = releases
         self.requires = requires
-        # For a forced companion, versions with the same requirements
+        # Among eligible targets, versions with the same requirements
         # and the same membership in every incoming range are interchangeable
         # for feasibility at a given slot price.
         bounds = {}
@@ -450,17 +450,22 @@ class _Plan:
         self.endpoints = {p: sorted(values - {None}) for p, values in bounds.items()}
         self.classes = {}
 
-    def companions(self, p, running, minimum):
+    def distinct(self, p, candidates):
+        """Keep the first eligible version for each dependency class and price.
+
+        The caller filters root targets by exposure closure before grouping.
+        Any equal-class alternative satisfies precisely the same constraints
+        in this deployment, and makes the same downstream choices affordable.
+        """
         if p not in self.classes:
             edges = self.requires.get(p, {})
             cuts = self.endpoints.get(p, ())
             self.classes[p] = {v: (bisect_right(cuts, v), tuple(edges.get(v, ())))
                                for v in self.releases.get(p, ())}
         classes = self.classes[p]
-        versions = newer(self.releases, p, running)
         paid = self.shared.get(p, ())
         seen = set()
-        for v in versions if minimum else reversed(versions):
+        for v in candidates:
             key = classes[v], v in paid
             if key not in seen:
                 seen.add(key)
@@ -523,7 +528,7 @@ class _Search:
 
         def visit(p, versions, forced, left):
             nonlocal best
-            for v in versions:
+            for v in plan.distinct(p, versions):
                 cost = int(p[0] == "plain" or v not in plan.shared.get(p, ()))
                 if cost > left:
                     continue
@@ -562,8 +567,9 @@ class _Search:
                         else:
                             nxt = min(pending)
                             pending.remove(nxt)
-                            options = plan.companions(nxt, self.current[nxt], minimum)
-                            visit(nxt, options, pending, left - cost)
+                            options = newer(plan.releases, nxt, self.current[nxt])
+                            visit(nxt, options if minimum else reversed(options),
+                                  pending, left - cost)
                     del chosen[p]
                     if best is not None and (not minimum or len(best) <= len(chosen) + 1):
                         return
@@ -674,20 +680,21 @@ def allocate_sets(ranked, deployments, advisories, pairs, plan):
         gain = sum(min(0, row[0]) for row in group) if AGGREGATE else first[0]
         return gain or first[0], first
 
+    def closers(did, p, current, preferred):
+        yield preferred
+        held = pairs[did, p]
+        for v in reversed(newer(plan.releases, p, current)):
+            if v != preferred and any(not inside(v, advisories[e["advisory_id"]]["ranges"])
+                                      for e in held):
+                yield v
+
     for group in sorted(groups.values(), key=order):
         for cost, did, p, target in sorted(group):
             if p in plan.moves.get(did, {}) or (not plan.left and
                     (cost > 0 or p[0] == "plain" or p not in plan.shared)):
                 continue
             search = _Search(plan, did, deployments[did])
-            bundle = search.bundle(p, (target,))
-            if not bundle:
-                held = pairs[did, p]
-                options = newer(plan.releases, p, search.current[p])
-                targets = (v for v in reversed(options) if v != target and
-                           any(not inside(v, advisories[e["advisory_id"]]["ranges"])
-                               for e in held))
-                bundle = search.bundle(p, targets)
+            bundle = search.bundle(p, closers(did, p, search.current[p], target))
             if bundle:
                 plan.add(did, bundle)
     return plan.output
