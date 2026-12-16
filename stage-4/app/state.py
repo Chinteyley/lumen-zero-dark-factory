@@ -151,6 +151,7 @@ class State:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         self.revisions = []         # [(moment, advisory_id, parsed ranges)] incl. withdrawal
         self.acceptances = {}       # (deployment_id, advisory_id) -> [(from, max until)]
         self.plans = {}
+        self.plan_sources = {}      # day -> [(deployment_id, package, version before plan)]
         self.sequence = 0           # acceptance order breaks ties within an effective day
         self.highest = 0
         self.floor = 0              # earliest as_of after stage 1/2 import
@@ -572,24 +573,33 @@ class State:  # pylint: disable=too-many-instance-attributes,too-many-public-met
         self.check_rule_3(day, slots, chosen)
         upgrades = [{"deployment_id": d, "ecosystem": p[0], "package": p[1],
                      "version": self.released[p, ver]} for d, p, ver in chosen]
+        # D50: replay reaches this point with exactly the scans known to the original
+        # planner. A later correction can change historical scans, but never this reference.
+        self.plan_sources[day] = [(dep, package, self.deployments[dep]["packages"][package])
+                                  for dep, package, _ in chosen]
         self.plans[day] = {"day": day, "slots": slots, "upgrades": upgrades}
         return 201, {"plan": {"day": day, "slots": slots, "upgrades": [dict(u) for u in upgrades]}}
 
     # --- the planner seam (decision D10) ---------------------------------------------------
 
     def planner_inputs(self, day):
-        """What the planner reads, in force on the plan's day. Each view is built once and
-        kept until a write touches it; the planner never mutates its inputs (D10), and every
-        dict handed out here is replaced, never changed, when the state moves on."""
+        """Cache stable fleet data, but give each plan a fresh two-day attempt window.
+        Later writes never mutate views handed to an earlier plan (D10, D50)."""
         deployments = {}
         for deployment_id, row in self.deployments.items():
             view = self._view_deployments.get(deployment_id)
             frozen = self.frozen(deployment_id, day)
             if view is None or view["frozen"] != frozen:
-                view = {"criticality": row["criticality"], "windows": row["windows"],
+                scan = row["history"][-1].scan
+                view = {"team_id": row["team_id"], "last_scan_day": scan.day if scan else None,
+                        "criticality": row["criticality"], "windows": row["windows"],
                         "frozen": frozen, "packages": dict(row["packages"])}
                 self._view_deployments[deployment_id] = view
-            deployments[deployment_id] = view
+            deployments[deployment_id] = {**view, "recent_attempts": {}}
+        # Iterate oldest first so the latest plan wins independently for each package.
+        for past in (day - 2, day - 1):
+            for dep, package, running in self.plan_sources.get(past, ()):
+                deployments[dep]["recent_attempts"][package] = (past, running)
         advisories = {}
         for advisory_id, row in self.advisories.items():
             if row["withdrawn_day"] is not None:

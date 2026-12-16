@@ -239,7 +239,7 @@ class Book:
         if kind == "scan" and era is None:
             minimum = max(state.known_floor, state.highest - SCAN_LAG)
         if body["day"] < minimum:
-            return error(409, "stale_time", f"day {body['day']} is before day {state.highest}")
+            return error(409, "stale_time", f"day {body['day']} is before day {minimum}")
         try:
             if kind == "release":
                 status, answer = state.release(body)
@@ -324,6 +324,12 @@ class Book:
             self.state.known_floor = self.state.highest
             if stage < 3:
                 self.state.floor = self.state.highest
+        elif kind == "scan" and status == 409 and answer["error"]["code"] == "stale_time":
+            # Earlier stage 4 logs named the highest day. Preserve that exact refusal
+            # on a retry, without relaxing validation of other recorded responses.
+            old = error(409, "stale_time", f"day {body['day']} is before day {self.state.highest}")
+            if record["r"] == old[1]:
+                answer = old[1]
         if status != record["s"] or answer != record["r"]:
             raise ValueError(f"record of {path} does not replay to its answer")
         self.remember(caller, key, path, body, status, answer, era)
