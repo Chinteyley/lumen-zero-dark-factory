@@ -127,7 +127,7 @@ def test_requires_survive_export_and_import(c, tmp_path):  # L407 L455
     requires = [need("dep", "1.0.0", None)]
     first = rel(c, "app", "1.0.0", requires=requires, key="r")
     _, document = c.call("GET", "/_test/export")
-    assert document["version"] == 3
+    assert document["version"] == 4
     other = Client(tmp_path / "other")
     assert other.call("POST", "/_test/import", body=document)[0] == 204
     assert rel(other, "app", "1.0.0", requires=requires, key="r") == first
@@ -272,7 +272,7 @@ def row(version, opened, due, exploited, overdue, via):  # pylint: disable=too-m
     """The d1/A1 exposure row."""
     return {"deployment_id": "d1", "advisory_id": "A1", "ecosystem": "plain",
             "package": "libz", "version": version, "opened_day": opened, "fix_by": due,
-            "exploited": exploited, "overdue": overdue, "via": via}
+            "exploited": exploited, "overdue": overdue, "via": via, "accepted_until": None}
 
 
 def at(c, path, day, token=OPS, extra=""):
@@ -545,12 +545,12 @@ def test_stage_2_export_imports_and_replays_byte_identical(c, tmp_path):  # L450
     c.post("/deployments/d1/changes", OPS, {"day": 9, "criticality": 1})
     assert at(c, "/summary", 8)[1]["risk"] == 3 * 95 + 3 * 50
     assert at(c, "/summary", 9)[1]["risk"] == 1 * 95 + 1 * 50
-    # restart and a stage 3 round trip keep the floor and the stage 2 replies
+    # restart and a stage 4 round trip keep the floor and the stage 2 replies
     c.restart()
     assert at(c, "/summary", 6)[0] == 422
     replay_all(c)
     _, exported = c.call("GET", "/_test/export")
-    assert exported["version"] == 3
+    assert exported["version"] == 4
     other = Client(tmp_path / "other")
     assert other.call("POST", "/_test/import", body=exported)[0] == 204
     replay_all(other)

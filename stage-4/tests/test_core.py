@@ -242,7 +242,8 @@ def test_advisories(c):  # L100-L108
     assert answer["advisory"] == {"advisory_id": "A1", "ecosystem": "plain", "package": "libz",
                                   "ranges": [{"introduced": "1.0.0", "fixed": "1.2.0"}],
                                   "severity": 75, "likelihood": 100, "published_day": 3,
-                                  "exploited_day": None}
+                                  "exploited_day": None, "amended_day": None,
+                                  "withdrawn_day": None}
     assert code(c.advise(day=3)[1]) == "already_exists"
     assert c.advise("A2", severity=101)[0] == 422
     assert c.advise("A2", likelihood=1001)[0] == 422
@@ -291,7 +292,7 @@ def test_exposure_lifecycle(c):  # L002 L109 L131-L138
     rows = c.exposures()
     assert rows == [{"deployment_id": "d1", "advisory_id": "A1", "ecosystem": "plain",
                      "package": "libz", "version": "1.0.0", "opened_day": 2, "fix_by": 9, "exploited": False,
-                     "overdue": False, "via": ["libz"]}]
+                     "overdue": False, "via": ["libz"], "accepted_until": None}]
     c.scan("d1", day=5, libz="1.1.0")              # still inside: the same exposure (D4)
     assert c.exposures()[0]["version"] == "1.1.0"
     assert c.exposures()[0]["opened_day"] == 2
@@ -723,7 +724,7 @@ def test_stage_1_import_keeps_old_replies_and_extends_the_quarter(c):
         assert code(c.post("/tokens", OPS, {"role": "feed", "token": FEED, "day": 7})[1]) == "token_taken"
         assert c.post("/yanks", "new-feed", {**target, "day": 7}, key="new-yank")[0] == 200
         _, document = c.call("GET", "/_test/export")
-        assert document["version"] == 3
+        assert document["version"] == 4
     assert c.plan(14)[1]["plan"]["upgrades"] == []
     assert c.exposures()[0]["overdue"] is True
 

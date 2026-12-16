@@ -19,10 +19,11 @@ from .state import Refusal, State, parse_reset
 from .storage import Log, canonical
 
 EXPORT_FORMAT = "exposure-export"
-EXPORT_VERSION = 3                              # stage 3: carries requires and the history
-# An imported record from an earlier stage's document is marked, so that its stored answer
-# keeps that stage's shape on replay and in later exports: "legacy" (stage 1), "s2" (stage 2).
-ERAS = ("legacy", "s2")
+EXPORT_VERSION = 4
+# Mark the originating stage of imported requests so their stale-time rule and stored
+# answers survive restart and subsequent migrations, including mixed histories.
+ERAS = ("legacy", "s2", "s3")
+SCAN_LAG = 14
 DASHBOARD = Path(__file__).with_name("dashboard.html")
 MAX_KEY = 200                                   # spec §12: Idempotency-Key length
 
@@ -77,7 +78,32 @@ def _advisory_body(body):
     v.day(body["day"])
 
 
+def _acceptance_body(body):
+    v.obj(body, ("deployment_id", "advisory_id", "until", "day"))
+    v.ident(body["deployment_id"], "deployment_id")
+    v.ident(body["advisory_id"], "advisory_id")
+    v.integer(body["until"], "until", v.day(body["day"]))
+
+
 def _exploited_body(body):
+    v.obj(body, ("day",), ("since",))
+    day = v.day(body["day"])
+    if "since" in body:
+        v.integer(body["since"], "since", 0, day)
+
+
+def _amend_body(body, ecosystem):
+    v.obj(body, ("day",), ("ranges", "severity"))
+    v.day(body["day"])
+    if "severity" not in body and "ranges" not in body:
+        raise v.Invalid("an amendment needs ranges or severity")
+    if "severity" in body:
+        v.integer(body["severity"], "severity", 0, 100)
+    if "ranges" in body:
+        v.ranges(ecosystem, body["ranges"])
+
+
+def _withdraw_body(body):
     v.obj(body, ("day",))
     v.day(body["day"])
 
@@ -131,6 +157,10 @@ def _plan_body(body):
 COMMANDS = [
     (re.compile(r"/yanks"), "yank", "feed", None, _yank_body),
     (re.compile(r"/freezes"), "freeze", "team_or_ops", None, _freeze_body),
+    (re.compile(r"/acceptances"), "acceptance", "team_or_ops", None, _acceptance_body),
+    (re.compile(r"/advisories/([^/]+)/amendments"), "amend", "feed", "advisory", _amend_body),
+    (re.compile(r"/advisories/([^/]+)/withdrawal"), "withdraw", "feed", "advisory",
+     _withdraw_body),
     (re.compile(r"/releases"), "release", "feed", None, _release_body),
     (re.compile(r"/advisories"), "advisory", "feed", None, _advisory_body),
     (re.compile(r"/advisories/([^/]+)/exploited"), "exploited", "feed", "advisory",
@@ -173,6 +203,14 @@ def path_id_known(state, names, path_id):
     return path_id in table
 
 
+def validate_body(state, path_id, check, body):
+    """Only amendment bounds need the path resource for validation (before key lookup)."""
+    if check is _amend_body:
+        check(body, state.advisories[path_id]["package"][0])
+    else:
+        check(body)
+
+
 class Book:
     """Everything since the last reset: the state, the stored answers of §12 and the log
     lines that rebuild both."""
@@ -187,17 +225,20 @@ class Book:
         self.state = State(body)
         self.keys = {}
         self.lines = [canonical({"t": "reset", "body": body})]
-        self.native = False     # whether a record of this stage was replayed yet
+        self.replay_stage = 1
 
-    def run(self, caller, path, body, forced=None):
+    def run(self, caller, path, body, forced=None, era=None):
         """A state-changing request past the key stage: stale_time, then the state it needs
         (spec §4). Returns (status, answer); the answer is stored for retries."""
         state = self.state
         kind, _, names, path_id, check = command_for(path)
         if not path_id_known(state, names, path_id):
             raise ValueError(f"unknown path id in {path}")
-        check(body)
-        if body["day"] < state.highest:
+        validate_body(state, path_id, check, body)
+        minimum = state.highest
+        if kind == "scan" and era is None:
+            minimum = max(state.known_floor, state.highest - SCAN_LAG)
+        if body["day"] < minimum:
             return error(409, "stale_time", f"day {body['day']} is before day {state.highest}")
         try:
             if kind == "release":
@@ -208,6 +249,12 @@ class Book:
                 status, answer = state.freeze(caller, body)
             elif kind == "advisory":
                 status, answer = state.advisory(body)
+            elif kind == "amend":
+                status, answer = state.amend(path_id, body)
+            elif kind == "withdraw":
+                status, answer = state.withdraw(path_id, body)
+            elif kind == "acceptance":
+                status, answer = state.accept_risk(caller, body)
             elif kind == "exploited":
                 status, answer = state.exploited(path_id, body)
             elif kind == "scan":
@@ -256,36 +303,41 @@ class Book:
         if len(eras) > 1 or any(record[era] is not True for era in eras):
             raise ValueError("malformed record")
         era = eras[0] if eras else None
-        if era is not None and self.native:
-            raise ValueError("an imported record after this stage's own")
-        self.native = era is None
+        stage = ERAS.index(era) + 1 if era else EXPORT_VERSION
+        if stage < self.replay_stage:
+            raise ValueError("an earlier-stage record after a later stage's own")
+        self.replay_stage = stage
+        if stage < 4 and (kind in ("amend", "withdraw", "acceptance") or "since" in body):
+            raise ValueError("stage 4 request in earlier history")
         legacy = era == "legacy"
         if legacy and (kind in ("yank", "freeze") or "ecosystem" in body or
                        any("ecosystem" in item for item in body.get("packages", []))):
             raise ValueError("stage 2 request in stage 1 history")
-        if era is not None and isinstance(body, dict) and "requires" in body:
+        if stage < 3 and "requires" in body:
             raise ValueError("stage 3 request in earlier history")
         forced = record["r"] if kind == "plan" and record["s"] == 201 else None
         if forced is not None:
             _check_forced_plan(forced, legacy)
-        status, answer = self.run(caller, path, body, forced)
-        if era is not None:
-            _earlier_reply(answer, legacy)
-            # D34: an earlier stage's document carries no history, so `as_of` starts at
-            # the highest day it records.
-            self.state.floor = self.state.highest
+        status, answer = self.run(caller, path, body, forced, era)
+        if stage < 4:
+            _earlier_reply(answer, stage)
+            self.state.known_floor = self.state.highest
+            if stage < 3:
+                self.state.floor = self.state.highest
         if status != record["s"] or answer != record["r"]:
             raise ValueError(f"record of {path} does not replay to its answer")
         self.remember(caller, key, path, body, status, answer, era)
 
 
-def _earlier_reply(answer, legacy):
-    """Only the retry response keeps the earlier stage's shape (stage 1 without ecosystems,
-    neither with a release's `requires`); the live state is stage 3's."""
+def _earlier_reply(answer, stage):
+    """Restore only the retry response to its original shape. Live records stay current."""
     record = next(iter(answer.values()))
-    if "release" in answer:
-        record.pop("requires", None)
-    if legacy:
+    if "advisory" in answer:
+        record.pop("amended_day")
+        record.pop("withdrawn_day")
+    if stage < 3 and "release" in answer:
+        record.pop("requires")
+    if stage == 1:
         record.pop("ecosystem", None)
         for item in record.get("packages", ()) or record.get("upgrades", ()):
             item.pop("ecosystem", None)
@@ -337,19 +389,28 @@ def _query(query, allowed):
     return params
 
 
-def _as_of(state, params):
-    """The `as_of` day (stage 3, D33): None when absent, False when not plain ASCII digits
-    naming a day from the import floor (D34) to the highest accepted day."""
-    if "as_of" not in params:
+def _query_day(state, params, name, minimum):
+    """D33, D45. None when absent, False when malformed or outside the allowed range."""
+    if name not in params:
         return None
-    text = params["as_of"]
+    text = params[name]
     if not text or not text.isascii() or not text.isdigit():
         return False
     digits = text.lstrip("0") or "0"
     if len(digits) > len(str(state.highest)):     # also keeps int() off huge strings
         return False
     day = int(digits)
-    return day if state.floor <= day <= state.highest else False
+    return day if minimum <= day <= state.highest else False
+
+
+def _as_of(state, params):
+    return _query_day(state, params, "as_of", state.floor)
+
+
+def _known(state, params, as_of):
+    if as_of is None:
+        return False if "known" in params else None
+    return _query_day(state, params, "known", max(state.known_floor, as_of))
 
 
 def _only_as_of(state, query):
@@ -423,7 +484,7 @@ class Service:
         if body is v.Invalid:
             return error(422, "validation_failed", "the body is not JSON")
         try:
-            check(body)
+            validate_body(state, path_id, check, body)
         except v.Invalid as failure:
             return error(422, "validation_failed", str(failure))
         if len(keys) != 1 or not 1 <= len(keys[0]) <= MAX_KEY:
@@ -479,12 +540,16 @@ class Service:
         if kind == "summary":
             if caller != "ops":
                 return error(403, "forbidden", "only ops reads the summary")
-            as_of = _only_as_of(state, query)
+            params = _query(query, ("as_of", "known"))
+            if params is None:
+                return error(422, "validation_failed", "unexpected or repeated query parameter")
+            as_of = _as_of(state, params)
             if as_of is False:
-                return error(422, "validation_failed", "the only query parameter is as_of, "
-                                                       f"a day from {state.floor} to "
-                                                       f"{state.highest}")
-            return 200, state.summary(as_of)
+                return error(422, "validation_failed", "invalid as_of")
+            known = _known(state, params, as_of)
+            if known is False:
+                return error(422, "validation_failed", "invalid known")
+            return 200, state.summary(as_of, known)
         if caller != "ops" and team is None:
             return error(403, "forbidden", "this caller may not read exposures")
         return self._exposures(state, team, query)
@@ -492,7 +557,7 @@ class Service:
     @staticmethod
     def _exposures(state, team, query):  # pylint: disable=too-many-return-statements
         """GET /exposures (spec §9, decision D5)."""
-        params = _query(query, ("deployment_id", "limit", "after", "ecosystem", "as_of"))
+        params = _query(query, ("deployment_id", "limit", "after", "ecosystem", "as_of", "known"))
         if params is None:
             return error(422, "validation_failed", "unexpected or repeated query parameter")
         if "deployment_id" in params:
@@ -525,7 +590,10 @@ class Service:
         if as_of is False:
             return error(422, "validation_failed", "as_of must be a day from "
                                                    f"{state.floor} to {state.highest}")
-        page, has_more = state.exposure_page(scope, after, limit, ecosystem, as_of)
+        known = _known(state, params, as_of)
+        if known is False:
+            return error(422, "validation_failed", "invalid known")
+        page, has_more = state.exposure_page(scope, after, limit, ecosystem, as_of, known)
         return 200, {"exposures": page, "has_more": has_more}
 
     # --- /_test/ (spec §4, §13) ----------------------------------------------------------
@@ -572,7 +640,7 @@ class Service:
             v.obj(document, ("digest", "format", "records", "version"))
             version, records = document["version"], document["records"]
             if (document["format"] != EXPORT_FORMAT or type(version) is not int
-                    or version not in (1, 2, EXPORT_VERSION) or not isinstance(records, list)):
+                    or version not in (1, 2, 3, EXPORT_VERSION) or not isinstance(records, list)):
                 return None
             if document["digest"] != digest(map(canonical, records), version):
                 return None
@@ -581,12 +649,12 @@ class Service:
                 if (record["t"] == "reset") != (index == 0):
                     return None
                 if version < EXPORT_VERSION and record["t"] == "req":
-                    # Stage 1 records name no era; stage 2 kept its stage-1 records marked
-                    # "legacy" and its own unmarked. Neither stage wrote "s2".
-                    if "s2" in record or (version == 1 and "legacy" in record):
+                    # Earlier exports marked records they had themselves imported.
+                    # Their own requests were unmarked and gain their era now.
+                    if any(marker in record for marker in ERAS[version - 1:]):
                         return None
-                    if "legacy" not in record:
-                        record = {**record, "legacy" if version == 1 else "s2": True}
+                    if not any(marker in record for marker in ERAS):
+                        record = {**record, ERAS[version - 1]: True}
                 book.replay(record)
                 if book.lines[-1] != canonical(record):
                     return None
