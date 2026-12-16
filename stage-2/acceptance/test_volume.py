@@ -124,7 +124,7 @@ def test_full_volume_latency():
             m.accept(day)
             for d, run in m.carry_out(plan, day).items():
                 assert post(h.SCANNER, "scan", f"/deployments/{d}/scans", {
-                    "day": day, "packages": [{"package": p, "version": v}
+                    "day": day, "packages": [h.pkg_entry(p, v)
                                              for p, v in run.items()]}).status_code == 200
                 m.scan(d, run, day)
             s = t.call("summary", ops.get, "/summary")

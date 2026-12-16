@@ -34,7 +34,7 @@ def test_plan_closes_and_changes_nothing(w):                          # L150, L1
     ok(w.scan("d3", 0, {"libz": "1.0.0"}))
     before = w.deployment("d3")
     r = ok(w.plan(1, 5), 201)["plan"]
-    assert r["upgrades"] == [{"deployment_id": "d3", "package": "libz", "version": "2.0.0"}]
+    assert r["upgrades"] == [{"deployment_id": "d3", "ecosystem": "plain", "package": "libz", "version": "2.0.0"}]
     assert w.deployment("d3") == before                           # plan changes nothing
     assert len(w.exposures()) == 1                                # exposure still open
 
@@ -67,7 +67,7 @@ def test_plan_uses_windows_changed_same_day(w):                       # L119, L1
     ok(w.scan("d1", 0, {"libz": "1.0.0"}))
     ok(w.change("d1", 9, windows=[2]))                            # 9 mod 7 = 2
     p = ok(w.plan(9, 3), 201)["plan"]
-    assert p["upgrades"] == [{"deployment_id": "d1", "package": "libz", "version": "2.0.0"}]
+    assert p["upgrades"] == [{"deployment_id": "d1", "ecosystem": "plain", "package": "libz", "version": "2.0.0"}]
     ok(w.change("d1", 14, windows=[3]))                           # 14 mod 7 = 0, no longer
     assert ok(w.plan(14, 3), 201)["plan"]["upgrades"] == []
 
@@ -128,7 +128,7 @@ def test_plan_fill_rule_counts_any_closing_version(w):                # L008
                               {"introduced": "2.0.0", "fixed": None}]), 201)
     ok(w.scan("d3", 0, {"libz": "1.0.0"}))
     p = ok(w.plan(0, 2), 201)["plan"]
-    assert p["upgrades"] == [{"deployment_id": "d3", "package": "libz", "version": "1.5.0"}]
+    assert p["upgrades"] == [{"deployment_id": "d3", "ecosystem": "plain", "package": "libz", "version": "1.5.0"}]
 
 
 def test_plan_with_no_closable_exposure_may_be_empty(w):              # L008
@@ -137,7 +137,7 @@ def test_plan_with_no_closable_exposure_may_be_empty(w):              # L008
     ok(w.scan("d3", 0, {"libz": "1.0.0"}))
     p = ok(w.plan(0, 3), 201)["plan"]
     for u in p["upgrades"]:                                       # allowed but not required
-        assert u == {"deployment_id": "d3", "package": "libz", "version": "1.1.0"}
+        assert u == {"deployment_id": "d3", "ecosystem": "plain", "package": "libz", "version": "1.1.0"}
 
 
 def test_plan_fill_after_carrying_out(w):                             # L008, L155
@@ -158,7 +158,7 @@ def test_plan_without_upgrade_carry_out_keeps_exposure(w):            # L001, L1
     ok(w.scan("d3", 0, {"libz": "1.0.0"}))
     ok(w.plan(0, 1), 201)
     ok(w.release("libz", "2.1.0", 3), 201)
-    assert w.deployment("d3")["packages"] == [{"package": "libz", "version": "1.0.0"}]
+    assert w.deployment("d3")["packages"] == [{"ecosystem": "plain", "package": "libz", "version": "1.0.0"}]
     assert len(w.exposures()) == 1
     p = ok(w.plan(3, 1), 201)["plan"]
     assert len(p["upgrades"]) == 1                                # fill rule again

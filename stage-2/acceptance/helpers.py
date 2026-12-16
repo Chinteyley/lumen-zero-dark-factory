@@ -1,6 +1,6 @@
-"""Shared helpers for the Stage 1 acceptance suite (black-box, plain HTTP).
+"""Shared helpers for the Stage 2 acceptance suite (black-box, plain HTTP).
 
-Written from stage-1/LEDGER.md and stage-1/DECISIONS.md only. The service is reached at
+Written from stage-2/LEDGER.md and stage-2/DECISIONS.md only. The service is reached at
 BASE_URL (default http://127.0.0.1:8080).
 """
 from __future__ import annotations
@@ -112,17 +112,20 @@ def reset(body: dict, http: httpx.Client | None = None) -> httpx.Response:
 class World:
     """The standard fleet with one client per caller and terse action helpers."""
 
-    def __init__(self, body: dict | None = None):
+    def __init__(self, body: dict | None = None, base_url: str = BASE_URL):
         self.body = body or STANDARD
-        r = reset(self.body)
+        self.base_url = base_url
+        with httpx.Client(base_url=base_url) as http:
+            r = reset(self.body, http)
         assert r.status_code == 204, f"reset: {describe(r)}"
-        self.feed, self.scanner, self.ops = Api(FEED), Api(SCANNER), Api(OPS)
-        self.t1, self.t2 = Api(T1), Api(T2)
-        self.anon = Api(None)
+        self.feed, self.scanner, self.ops = (Api(FEED, base_url), Api(SCANNER, base_url),
+                                             Api(OPS, base_url))
+        self.t1, self.t2 = Api(T1, base_url), Api(T2, base_url)
+        self.anon = Api(None, base_url)
         self._all = [self.feed, self.scanner, self.ops, self.t1, self.t2, self.anon]
 
     def client(self, token):
-        c = Api(token)
+        c = Api(token, self.base_url)
         self._all.append(c)
         return c
 
@@ -131,24 +134,38 @@ class World:
             c.close()
 
     # actions -----------------------------------------------------------------
-    def release(self, package, version, day=0, **kw):
-        return self.feed.post("/releases", {"package": package, "version": version,
-                                            "day": day}, **kw)
+    def release(self, package, version, day=0, eco=None, **kw):
+        body = {"package": package, "version": version, "day": day}
+        if eco is not None:
+            body["ecosystem"] = eco
+        return self.feed.post("/releases", body, **kw)
 
     def advise(self, advisory_id, package="libz", ranges=None, severity=50, day=0,
-               likelihood=100, **kw):
+               likelihood=100, eco=None, **kw):
         if ranges is None:
             ranges = [{"introduced": "1.0.0", "fixed": "2.0.0"}]
-        return self.feed.post("/advisories", {
-            "advisory_id": advisory_id, "package": package, "ranges": ranges,
-            "severity": severity, "likelihood": likelihood, "day": day}, **kw)
+        body = {"advisory_id": advisory_id, "package": package, "ranges": ranges,
+                "severity": severity, "likelihood": likelihood, "day": day}
+        if eco is not None:
+            body["ecosystem"] = eco
+        return self.feed.post("/advisories", body, **kw)
+
+    def yank(self, package, version, day=0, eco=None, **kw):
+        body = {"package": package, "version": version, "day": day}
+        if eco is not None:
+            body["ecosystem"] = eco
+        return self.feed.post("/yanks", body, **kw)
+
+    def freeze(self, deployment_id, frm, until, day=0, caller=None, **kw):
+        return (caller or self.ops).post("/freezes", {
+            "deployment_id": deployment_id, "from": frm, "until": until, "day": day}, **kw)
 
     def flag(self, advisory_id, day=0, **kw):
         return self.feed.post(f"/advisories/{advisory_id}/exploited", {"day": day}, **kw)
 
     def scan(self, deployment_id, day=0, running=None, **kw):
         running = running or {}
-        packages = [{"package": p, "version": v} for p, v in running.items()]
+        packages = [pkg_entry(p, v) for p, v in running.items()]
         return self.scanner.post(f"/deployments/{deployment_id}/scans",
                                  {"day": day, "packages": packages}, **kw)
 
@@ -182,9 +199,16 @@ class World:
             after = f"{last['deployment_id']}/{last['advisory_id']}"
         raise AssertionError("paging did not terminate")
 
-    def ok_release(self, package, *versions, day=0):
+    def ok_release(self, package, *versions, day=0, eco=None):
         for v in versions:
-            ok(self.release(package, v, day), 201)
+            ok(self.release(package, v, day, eco=eco), 201)
+
+
+def pkg_entry(p, v):
+    """A scan entry for package key `p` (a plain name or an (ecosystem, name) tuple)."""
+    if isinstance(p, str):
+        return {"package": p, "version": v}
+    return {"ecosystem": p[0], "package": p[1], "version": v}
 
 
 # versions ---------------------------------------------------------------------
