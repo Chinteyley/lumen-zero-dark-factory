@@ -7,7 +7,6 @@ State refusals are raised as `Refusal` and stored for retries like any other ans
 from __future__ import annotations
 
 import bisect
-import inspect
 
 from . import planner
 from . import validation as v
@@ -23,14 +22,6 @@ class Refusal(Exception):
     def __init__(self, status, code, message):
         super().__init__(message)
         self.status, self.code, self.message = status, code, message
-
-
-def _make_plan(day, slots, *views):
-    """Call the planner with the D36 views. Until the planner takes the seventh argument
-    (`requires`), it is called with the stage-2 six."""
-    if len(inspect.signature(planner.make_plan).parameters) < 7:
-        views = views[:4]
-    return planner.make_plan(day, slots, *views)
 
 
 def fix_by(opened_day, severity):
@@ -523,7 +514,7 @@ class State:  # pylint: disable=too-many-instance-attributes,too-many-public-met
                 target = v.version(package[0], upgrade["version"])
                 chosen.append((upgrade["deployment_id"], package, target))
         else:
-            chosen = _make_plan(day, slots, *self.planner_inputs(day))
+            chosen = planner.make_plan(day, slots, *self.planner_inputs(day))  # D36: 7 arguments
         self.check_rule_3(day, slots, chosen)
         upgrades = [{"deployment_id": d, "ecosystem": p[0], "package": p[1],
                      "version": self.released[p, ver]} for d, p, ver in chosen]

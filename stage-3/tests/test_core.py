@@ -636,7 +636,7 @@ def test_shared_slot_and_history_across_transfer(c, tmp_path, monkeypatch):
         assert c.post(f"/deployments/{d}/scans", SCANNER, {"day": 0, "packages": [
             {"ecosystem": "heron", "package": "libz", "version": "1"}]})[0] == 200
 
-    def choose(day, slots, deployments, advisories, exposures, releases):
+    def choose(day, slots, deployments, advisories, exposures, releases, requires):  # pylint: disable=too-many-arguments,too-many-positional-arguments,unused-argument
         assert slots == 1 and day == 0 and len(exposures) == 3
         assert advisories["A1"]["package"] == package
         return [(d, package, releases[package][1]) for d in sorted(deployments)]
