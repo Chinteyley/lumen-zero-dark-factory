@@ -1,3 +1,161 @@
+# Stage 3 planner measurements
+
+The default reduced total loss on all 60 generated quarters below. Each row
+compares policies on the same events. Change is the percentage change in
+loss relative to the starting policy. The mean row compares mean losses.
+These are generated inputs. Scores on the organizers’ held quarters are unknown.
+
+## What the planner compares
+
+The reference restarts the weight-ordered walk after each selection. When
+no single works, it chooses a smallest feasible set for the first exposure
+that can be closed. Among equal sizes it tries older closing versions first,
+then visits forced packages in package order and tries older versions first.
+
+The default ranks candidates by estimated seven-day risk removed, grouping
+deployments that want the same shared slot. It tries the preferred version,
+then searches other closing versions if dependencies or the slot budget
+prevent that move. It tries newer companion versions first. Both policies
+check the combined result, including clients whose old version no longer
+accepts the library. A deployment with a frozen window contributes no moves.
+
+The rule checker uses the published `world_3.World.play` for both policies.
+It checks plan legality, simultaneous requirements, slot use, remaining
+closing sets and the daily exposure listing. Its end-of-quarter model audit
+covers current reads. The HTTP measurement also checks historical reads
+with `world_3.audit`. Run commands inside `stage-3/` with the harness Python
+and optionally pass `--sim` pointing to the directory containing `world_3.py`.
+
+## Default-size quarters
+
+```console
+python tools/check_plan_rules.py --model --quarters 20 --seed 301 --jobs 8
+```
+
+| Seed | Standard start | Default | Change | Shared start | Default | Change | Staggered start | Default | Change |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 301 | 110357993 | 50205284 | -54.51% | 226010320 | 45803673 | -79.73% | 227631520 | 46522242 | -79.56% |
+| 302 | 185789220 | 70822272 | -61.88% | 244283528 | 60415746 | -75.27% | 246523098 | 65109249 | -73.59% |
+| 303 | 154992527 | 72326430 | -53.34% | 246597225 | 74210474 | -69.91% | 243478507 | 68845325 | -71.72% |
+| 304 | 147020438 | 73943442 | -49.71% | 295227348 | 81540891 | -72.38% | 257624552 | 68635508 | -73.36% |
+| 305 | 198471517 | 75663458 | -61.88% | 312043926 | 64833615 | -79.22% | 311561358 | 71910959 | -76.92% |
+| 306 | 213465302 | 92422994 | -56.70% | 293296677 | 108687872 | -62.94% | 301547670 | 92405008 | -69.36% |
+| 307 | 164938304 | 65852107 | -60.07% | 264834594 | 63929457 | -75.86% | 258840981 | 62182682 | -75.98% |
+| 308 | 190218652 | 59533155 | -68.70% | 294537357 | 87483292 | -70.30% | 242756038 | 55708812 | -77.05% |
+| 309 | 163365054 | 53610994 | -67.18% | 244694535 | 52159172 | -78.68% | 245657702 | 51706474 | -78.95% |
+| 310 | 140273148 | 49674422 | -64.59% | 235250209 | 42512823 | -81.93% | 232488801 | 45831342 | -80.29% |
+| 311 | 238908372 | 77672203 | -67.49% | 372697780 | 106948056 | -71.30% | 347432347 | 74037147 | -78.69% |
+| 312 | 201281918 | 78179635 | -61.16% | 353490646 | 92773895 | -73.75% | 304168651 | 68047614 | -77.63% |
+| 313 | 313325676 | 73456502 | -76.56% | 407819216 | 86361102 | -78.82% | 394239915 | 70874724 | -82.02% |
+| 314 | 157667106 | 58954943 | -62.61% | 279375907 | 55605969 | -80.10% | 273883622 | 55810817 | -79.62% |
+| 315 | 226524905 | 66749448 | -70.53% | 332575350 | 84909638 | -74.47% | 301261431 | 57231701 | -81.00% |
+| 316 | 237996806 | 75920810 | -68.10% | 292612229 | 95705519 | -67.29% | 273018566 | 72436490 | -73.47% |
+| 317 | 129606276 | 46067657 | -64.46% | 194740816 | 38539309 | -80.21% | 226508343 | 43310773 | -80.88% |
+| 318 | 157203878 | 48654536 | -69.05% | 266853450 | 50323081 | -81.14% | 257789000 | 45752031 | -82.25% |
+| 319 | 160928962 | 57994814 | -63.96% | 256035161 | 60936278 | -76.20% | 260500999 | 60452873 | -76.79% |
+| 320 | 225799482 | 80404775 | -64.39% | 288249190 | 91043432 | -68.42% | 282951293 | 80605300 | -71.51% |
+| **Mean** | 185906776.8 | 66405494.0 | −64.28% | 285061273.2 | 72236164.7 | −74.66% | 274493219.7 | 62870853.5 | −77.10% |
+
+The revised planner at `bc52d9c` completed 120 quarters and 10,800 daily
+plans with no rule failures. The longest planner call was 258.8 ms while
+eight workers played independent quarters. All 120 loss figures matched
+the initial run at `32b22de` before the dependency search optimizations.
+
+## Largest generated quarters
+
+```console
+python tools/check_plan_rules.py --model --quarters 1 --seed 351 --jobs 3 --size largest
+```
+
+The generator selected 300 deployments, 20 teams and 180 days, with package
+and advisory counts adjusted for the extra waves. The run at `bc52d9c` checked
+1,080 plans on six quarters.
+
+| Profile | Seed | Starting loss | Default loss | Change | Slowest plan |
+|---|---:|---:|---:|---:|---:|
+| Standard | 351 | 1734773136 | 520128232 | −70.02% | 363.7 ms |
+| Shared | 351 | 1588426664 | 306186418 | −80.72% | 156.1 ms |
+| Staggered | 351 | 1626209343 | 304057555 | −81.30% | 213.2 ms |
+
+## HTTP integration
+
+The combined tree `1938389ec2ff14213a6a47eac3168fac6d5d26f1` comes from
+`git merge-tree --write-tree bc52d9c e477072`. The planner and the service
+ran together over loopback HTTP, with a separate temporary state directory
+for each policy. The default-size checks ran for 90 days on 200 deployments.
+The short checks use 12 deployments, 18 base packages, 20 base advisories,
+two teams and ten days. All twelve `world_3.audit` calls passed, including
+the sampled historical reads. On seed 301 both HTTP losses matched the
+model in each profile.
+
+```sh
+for p in standard shared staggered; do
+    python tools/measure_loss.py --local --profile "$p" --seeds 301
+    python tools/measure_loss.py --local --profile "$p" --seeds 521 --size smoke
+done
+```
+
+| Profile | Seed | Starting loss | Default loss | Change | Longest request |
+|---|---:|---:|---:|---:|---:|
+| Standard | 301 | 110357993 | 50205284 | −54.5% | 40 ms |
+| Shared | 301 | 226010320 | 45803673 | −79.7% | 51 ms |
+| Staggered | 301 | 227631520 | 46522242 | −79.6% | 44 ms |
+| Standard | 521 | 43107 | 37970 | −11.9% | 1 ms |
+| Shared | 521 | 60928 | 42743 | −29.8% | 1 ms |
+| Staggered | 521 | 47516 | 42975 | −9.6% | 3 ms |
+
+## Planner latency
+
+```console
+python -m pytest -q tests/planner
+python tools/stress_planner.py
+```
+
+At `bc52d9c` the planner tests reported `1243 passed in 5.56s`. The stress
+suite measured up to 133.4 ms across both policies. Its largest exposure
+case runs 30 packages on each of 300 deployments with 3,000 releases, 600
+advisories and 1,000 available slots. Every advisory affects every deployment.
+Ten sets of three packages must move together, making 9,000 upgrades. The
+reference took 91.9 ms and the default took 116.4 ms on that input.
+
+On the combined tree, each HTTP request for that same input returned
+9,000 upgrades. The following command resets a local test service and runs
+five calls to `POST /plans`. Repeat it once per policy on its own service.
+
+```console
+python tools/time_plan_http.py --url http://127.0.0.1:8080 --plans 5
+```
+
+| Policy | Median | Maximum |
+|---|---:|---:|
+| Starting | 135.2 ms | 135.7 ms |
+| Default | 176.0 ms | 208.7 ms |
+
+These HTTP measurements use local Python processes. The Docker daemon
+was unavailable, so the numbers do not include Docker resource limits.
+
+The chain regression exercises one slot short and an exact fit. Every
+package requires the next one in the chain. Upgrading the last package
+forces all its clients to change in the same plan. With 300 deployments
+running 30 packages with 100 releases each, an infeasible 29-slot plan
+took 8.19 s for the reference and 8.54 s for the default at `c6e34e8`.
+At `bc52d9c`, the two capacities together took 0.20 s for the reference
+and 0.14 s for the default. The search groups eligible versions only when
+they have identical requirements, membership in every incoming range,
+and slot cost. The first version in policy order represents its group.
+
+```console
+python -m pytest -q tests/planner/test_dependency_plans.py -k chain_one_slot --durations=6
+```
+
+A separate regression covers seven clients when one has no newer release.
+The initial default took 1.78 s across 300 deployments. Checking all forced
+clients before branching brought the test below 5 ms. In the general case
+the number of distinct compatible version combinations can grow exponentially.
+The timings describe the tested inputs and do not establish a universal bound.
+
+---
+
 # Stage 2 planner measurements
 
 ## Updated ranking on 20 fresh quarters

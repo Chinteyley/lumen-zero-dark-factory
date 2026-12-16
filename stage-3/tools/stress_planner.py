@@ -5,7 +5,7 @@ package, so they may bunch into a few packages. Each case calls the policies dir
 slots=1000, checks that the inputs are not mutated, and checks that the improved plan does not
 depend on the order of the exposures.
 
-    python stage-2/tools/stress_planner.py
+    python stage-3/tools/stress_planner.py
 """
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ CASES = [
     ("one pkg: 3000 rel, 600 adv x10", (1, 3000, 600, 300, 1, 10)),
     ("verifier dense-60k (width 40)", ("dense", 40)),
     ("verifier extreme-155k (width 300)", ("dense", 300)),
+    ("ten simultaneous triples, 180k exposures", ("bundles",)),
 ]
 
 
@@ -67,9 +68,36 @@ def build_dense(width, seed=11):  # pylint: disable=too-many-locals
     return deployments, advisories, exposures, releases
 
 
+def build_bundles():
+    """300 deployments, each running 30 packages with 100 releases each.
+    All 600 advisories are open. Each triple must move simultaneously.
+    """
+    packages = [("wren", f"lib{i:02}") for i in range(30)]
+    versions = [(1, 0, i) for i in range(100)]
+    releases = {p: versions for p in packages}
+    requires = {}
+    for i, p in enumerate(packages):
+        if i % 3:
+            library = packages[i - i % 3]
+            requires[p] = {v: ((library, (versions[1], None) if v != versions[0]
+                                else (None, versions[1])),) for v in versions}
+    advisories = {f"A{i:03}": {"package": packages[i % 30], "severity": 95,
+                                "exploited_day": None, "likelihood": 500, "published_day": 0,
+                                "ranges": [(None, versions[1])]} for i in range(600)}
+    deployments = {f"d{d:03}": {"criticality": d % 5 + 1, "windows": frozenset(range(7)),
+                                  "packages": dict.fromkeys(packages, versions[0])}
+                   for d in range(300)}
+    exposures = [{"deployment_id": d, "advisory_id": a, "package": adv["package"],
+                  "opened_day": 0, "fix_by": 7}
+                 for d in deployments for a, adv in advisories.items()]
+    return deployments, advisories, exposures, releases, requires
+
+
 def build(npkg, nrel=None, nadv=None, ndep=None, pkgs_per_dep=None, nranges=None, seed=1):  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-locals
     """A planner input of the given shape (the builder's construction), or ("dense", width)
     for the verifier's."""
+    if npkg == "bundles":
+        return build_bundles()
     if npkg == "dense":
         return build_dense(nrel)
     rng = random.Random(seed)
@@ -113,9 +141,9 @@ def main() -> int:
             worst = max(worst, took)
             print(f"   {policy:9s} {took * 1000:8.1f} ms  upgrades={len(out)}")
         assert snap == state, "inputs mutated"
-        deployments, advisories, exposures, releases = state
+        deployments, advisories, exposures, *views = state
         assert planner.improved_policy(0, 1000, deployments, advisories,
-                                       list(reversed(exposures)), releases) == \
+                                       list(reversed(exposures)), *views) == \
             planner.improved_policy(0, 1000, *state), "depends on exposure order"
     print(f"worst {worst * 1000:.1f} ms")
     return 0 if worst < 0.2 else 1

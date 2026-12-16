@@ -1,11 +1,10 @@
-"""Time POST /plans through a running service at a dense state (the 109k-open stress case).
+"""Time POST /plans through a running service at a dense state (default 180k open).
 
-It builds the state through the API: one package with 3,000 releases, 600 advisories with 10
-ranges each, and 300 deployments that run that package, every day a window. Then it asks for a
+It builds the state through the API: 30 packages with 3,000 releases, 600 advisories, and 300 deployments that run that package, every day a window. Then it asks for a
 plan with slots=1000 on several days and prints each response time and the open exposure count
 from GET /summary. It resets the service, so point it only at a test instance.
 
-    python stage-2/tools/time_plan_http.py --url http://127.0.0.1:18082 [--case 4] [--plans 5]
+    python stage-3/tools/time_plan_http.py --url http://127.0.0.1:18082 [--case 4] [--plans 5]
 """
 from __future__ import annotations
 
@@ -59,7 +58,8 @@ def main() -> int:  # pylint: disable=too-many-locals
     parser.add_argument("--plans", type=int, default=5)
     args = parser.parse_args()
     name, shape = stress_planner.CASES[args.case]
-    deployments, advisories, _, releases = stress_planner.build(*shape)
+    deployments, advisories, _, releases, *extra = stress_planner.build(*shape)
+    requires = extra[0] if extra else {}
     c = Client(args.url)
     feed, scanner, ops = "feed-tok", "scanner-tok", "ops-tok"
     status, _, _ = c.call("POST", "/_test/reset", {
@@ -71,8 +71,13 @@ def main() -> int:  # pylint: disable=too-many-locals
     started = time.perf_counter()
     for package, versions in releases.items():
         for v in versions:
-            status, answer, _ = c.call("POST", "/releases",
-                                       {"ecosystem": package[0], "package": package[1], "version": vs(v), "day": 0}, feed)
+            needs = [{"package": q[1], "range": {
+                "introduced": vs(lo) if lo is not None else None,
+                "fixed": vs(hi) if hi is not None else None}}
+                     for q, (lo, hi) in requires.get(package, {}).get(v, ())]
+            status, answer, _ = c.call("POST", "/releases", {
+                "ecosystem": package[0], "package": package[1], "version": vs(v),
+                "day": 0, "requires": needs}, feed)
             assert status == 201, answer
     for aid, a in advisories.items():
         status, answer, _ = c.call("POST", "/advisories", {
