@@ -146,7 +146,7 @@ def main() -> int:
                                        list(reversed(exposures)), *views) == \
             planner.improved_policy(0, 1000, *state), "depends on exposure order"
     print(f"worst {worst * 1000:.1f} ms")
-    return 0 if worst < 0.8 else 1
+    return 0 if worst < 0.2 else 1
 
 
 if __name__ == "__main__":

@@ -98,6 +98,13 @@ def starting_policy(day, slots, deployments, advisories, exposures, releases, re
     oldest_closer: dict = {}       # (advisory_id, running) -> version or None
     points: dict = {}              # advisory_id -> outside_points of its package's releases
     ranked = []
+    # Advisories for the same package with identical ranges have exactly
+    # the same closing sets. Only the highest-ranked one can win a walk.
+    equivalents, group, first_row = {}, {}, {}
+    if has_dependencies(requires):
+        for aid, a in advisories.items():
+            key = (a["package"], tuple(a["ranges"]))
+            group[aid] = equivalents.setdefault(key, len(equivalents))
     for e in exposures:
         deployment_id, advisory_id, package = e["deployment_id"], e["advisory_id"], e["package"]
         deployment = deployments.get(deployment_id)
@@ -119,10 +126,17 @@ def starting_policy(day, slots, deployments, advisories, exposures, releases, re
             continue
         w = weight(deployment["criticality"], advisory["severity"], advisory["exploited_day"],
                    e["fix_by"], day)
-        ranked.append((-w, deployment_id, advisory_id, package, target))
+        row = (-w, deployment_id, advisory_id, package, target)
+        if group:
+            key = (deployment_id, group[advisory_id])
+            if row < first_row.setdefault(key, row):
+                first_row[key] = row
+        else:
+            ranked.append(row)
+    if group:
+        return walk(sorted(first_row.values()), deployments, advisories,
+                    _Plan(slots, releases, requires))
     ranked.sort()
-    if has_dependencies(requires):
-        return walk(ranked, deployments, advisories, _Plan(slots, releases, requires))
     plan, done, shared = [], set(), {}
     used = 0
     shared_points = {}
@@ -546,16 +560,20 @@ def walk(ranked, deployments, advisories, plan):
         return states.setdefault(key, len(states))
 
     def enqueue(did):
-        search = _Search(plan, did, deployments[did])
+        search = None
+        locked = plan.moves.get(did, {})
         singles = single_cache.setdefault(state_id(did), {})
         for rank, _, aid, p, _ in rows[did]:
-            if p in search.locked:
+            if p in locked:
                 continue
             if p not in singles:
+                if search is None:
+                    search = _Search(plan, did, deployments[did])
                 singles[p] = search.singles(p)
             if not singles[p]:
                 continue
-            target = oldest_outside(singles[p], search.current[p], advisories[aid]["ranges"])
+            running = deployments[did]["packages"][p]
+            target = oldest_outside(singles[p], running, advisories[aid]["ranges"])
             if target is not None:
                 heappush(heap, (rank, did, aid, p, target))
                 return
