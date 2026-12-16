@@ -439,6 +439,32 @@ class _Plan:
         self.output = []
         self.releases = releases
         self.requires = requires
+        # For a forced companion, versions with the same requirements
+        # and the same membership in every incoming range are interchangeable
+        # for feasibility at a given slot price.
+        bounds = {}
+        for table in requires.values():
+            for needs in table.values():
+                for dep, (lo, hi) in needs:
+                    bounds.setdefault(dep, set()).update((lo, hi))
+        self.endpoints = {p: sorted(values - {None}) for p, values in bounds.items()}
+        self.classes = {}
+
+    def companions(self, p, running, minimum):
+        if p not in self.classes:
+            edges = self.requires.get(p, {})
+            cuts = self.endpoints.get(p, ())
+            self.classes[p] = {v: (bisect_right(cuts, v), tuple(edges.get(v, ())))
+                               for v in self.releases.get(p, ())}
+        classes = self.classes[p]
+        versions = newer(self.releases, p, running)
+        paid = self.shared.get(p, ())
+        seen = set()
+        for v in versions if minimum else reversed(versions):
+            key = classes[v], v in paid
+            if key not in seen:
+                seen.add(key)
+                yield v
 
     def add(self, did, bundle):
         self.moves.setdefault(did, {}).update(bundle)
@@ -522,10 +548,22 @@ class _Search:
                     if not pending:
                         best = chosen.copy()
                     elif best is None or len(chosen) + len(pending) < len(best):
-                        nxt = min(pending)
-                        pending.remove(nxt)
-                        options = newer(plan.releases, nxt, self.current[nxt])
-                        visit(nxt, options if minimum else reversed(options), pending, left - cost)
+                        # Check all forced packages before branching. A
+                        # single pinned client can block a whole fan-out.
+                        room = left - cost
+                        for q in pending:
+                            releases = plan.releases.get(q)
+                            if not releases or releases[-1] <= self.current[q]:
+                                break
+                            if q not in plan.shared:
+                                room -= 1
+                                if room < 0:
+                                    break
+                        else:
+                            nxt = min(pending)
+                            pending.remove(nxt)
+                            options = plan.companions(nxt, self.current[nxt], minimum)
+                            visit(nxt, options, pending, left - cost)
                     del chosen[p]
                     if best is not None and (not minimum or len(best) <= len(chosen) + 1):
                         return

@@ -146,3 +146,28 @@ def test_exhaustive_small_deployment(seed):
                 added = {(d, p): v for d, p, v in plan[len(prefix):len(prefix) + best[0]]}
                 assert any(key(o) == key(best) and o[3] == added for o in options)
                 prefix.update(added)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_blocked_fanout_does_not_enumerate_the_obsolete_clients(policy):
+    """Every client needs to change, but the last has no released successor."""
+    from time import perf_counter
+
+    clients = [("plain", f"client{i}") for i in range(7)]
+    releases = {p: list(range(1, 6)) for p in clients}
+    releases[LIB] = [1, 2]
+    releases[clients[-1]] = [1]
+    needs = {p: {1: ((LIB, (None, 2)),)} for p in clients}
+    running = {str(i): dict.fromkeys(releases, 1) for i in range(300)}
+    state = inputs(running, [(LIB, 2)])
+    started = perf_counter()
+    assert policy(0, 1000, *state, releases, needs) == []
+    assert perf_counter() - started < 0.2
+
+
+def test_paid_companion_must_be_considered_even_with_equivalent_older_release():
+    p, q = ("wren", "p"), ("wren", "q")
+    state = inputs({"a": {p: 2, q: 1}, "b": {p: 1, q: 1}}, [(p, 2), (q, 3)])
+    needs = {q: {1: [(p, (None, 2))], 2: [(p, (2, None))], 3: [(p, (2, None))]}}
+    assert planner.starting_policy(0, 2, *state, {p: [2], q: [2, 3]}, needs) == [
+        ("a", q, 3), ("b", p, 2), ("b", q, 3)]
