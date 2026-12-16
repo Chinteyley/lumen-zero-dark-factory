@@ -1,11 +1,12 @@
 """An in-process model of the service, for fast planner experiments only.
 
-It answers exactly the requests world_3.World.play makes, with the same semantics as the spec, and
+It answers exactly the requests world_4.World.play makes, with the same semantics as the spec, and
 plans with app/planner.py. It does no validation, authentication or persistence: it is not the
 service and is never shipped. tools/measure_loss.py measures the real containers; this model only
-lets a policy be tried on many seeds in seconds.
+lets a policy be tried on many seeds without starting a server. It supports
+current reads only. Historical and known-day audits run over HTTP.
 
-    python stage-3/tools/model_loss.py --seeds 1-20 --policies starting,improved
+    python stage-4/tools/model_loss.py --seeds 1-20 --policies starting,improved
 """
 from __future__ import annotations
 
@@ -66,6 +67,10 @@ class Model:  # pylint: disable=too-many-instance-attributes
         self.scans = {}
         self.freezes = {}
         self.original = {}
+        self.scanned = {}
+        self.revisions = {}
+        self.accepted = {}
+        self.withdrawn = {}
         self.advs: dict[str, dict] = {}
         self.by_package: dict[tuple, list] = {}
         self.open: dict[str, dict] = {d: {} for d in self.deps}
@@ -82,10 +87,35 @@ class Model:  # pylint: disable=too-many-instance-attributes
         for aid in [a for a in held if a not in now]:
             del held[aid]
         for aid, package in now.items():
-            if aid not in held:
-                sev = self.advs[aid]["severity"]
-                held[aid] = {"package": package, "opened_day": day,
-                             "fix_by": day + next(n for f, n in BANDS if sev >= f)}
+            e = held.setdefault(aid, {"package": package, "opened_day": day})
+            sev = self.advs[aid]["severity"]
+            e["fix_by"] = e["opened_day"] + next(n for f, n in BANDS if sev >= f)
+
+    def late(self, did):
+        """Recompute the start of each currently open pair after an out-of-order scan.
+
+        Walk the two histories backwards, stopping at the first moment outside.
+        Sequence numbers preserve arrival order within a day.
+        """
+        scans = self.scanned[did]
+        for aid, e in self.open[did].items():
+            ranges = self.revisions[aid]
+            i, j = len(scans) - 1, len(ranges) - 1
+            while i >= 0 and j >= 0:
+                version = scans[i][2].get(e["package"])
+                if version is None or not planner.inside(version, ranges[j][1]):
+                    break
+                if scans[i][0] > ranges[j][0]:
+                    e["opened_day"] = scans[i][0][0]
+                    i -= 1
+                else:
+                    e["opened_day"] = ranges[j][0][0]
+                    j -= 1
+            e["fix_by"] = e["opened_day"] + planner.days_to_fix(self.advs[aid]["severity"])
+
+    def until(self, did, aid):
+        end = self.accepted.get((did, aid))
+        return end if end is not None and self.day <= end else None
 
     # -- requests ---------------------------------------------------------------------------
     def post(self, path, token, body, key):  # pylint: disable=unused-argument,too-many-locals
@@ -121,21 +151,52 @@ class Model:  # pylint: disable=too-many-instance-attributes
                                           vt(p, r["fixed"]))
                                          for r in body["ranges"]],
                               "severity": body["severity"], "likelihood": body["likelihood"],
-                              "published_day": day, "exploited_day": None}
+                              "published_day": day, "exploited_day": None,
+                              "amended_day": None, "withdrawn_day": None}
+            self.revisions[aid] = [((day, self.calls), self.advs[aid]["ranges"])]
             self.by_package.setdefault(p, []).append(aid)
             for did, dep in self.deps.items():
                 if p in dep["packages"]:
                     self.refresh(did, day)
             return 201, {"advisory": {}}
         if parts[0] == "advisories" and parts[2] == "exploited":
-            self.advs[parts[1]]["exploited_day"] = day
+            self.advs[parts[1]]["exploited_day"] = body.get("since", day)
             return 200, {"advisory": {}}
+        if parts[0] == "advisories" and parts[2] in ("amendments", "withdrawal"):
+            aid = parts[1]
+            a = self.advs[aid]
+            p = a["package"]
+            if parts[2] == "withdrawal":
+                a["withdrawn_day"] = day
+                self.withdrawn[aid] = self.advs.pop(aid)
+                self.by_package[p].remove(aid)
+            else:
+                a["amended_day"] = day
+                a["severity"] = body.get("severity", a["severity"])
+                if "ranges" in body:
+                    self.original[aid] = body["ranges"]
+                    a["ranges"] = [(vt(p, r["introduced"]), vt(p, r["fixed"]))
+                                   for r in body["ranges"]]
+                    self.revisions[aid].append(((day, self.calls), a["ranges"]))
+            for did, dep in self.deps.items():
+                if p in dep["packages"]:
+                    self.refresh(did, day)
+            return 200, {"advisory": {}}
+        if parts == ["acceptances"]:
+            pair = body["deployment_id"], body["advisory_id"]
+            self.accepted[pair] = max(body["until"], self.accepted.get(pair, -1))
+            return 201, {"acceptance": {}}
         if parts[0] == "deployments" and parts[2] == "scans":
             dep = self.deps[parts[1]]
-            scan = self.scans[parts[1]] = {pkey(p): p["version"] for p in body["packages"]}
-            dep["packages"] = {p: vt(p, v) for p, v in scan.items()}
-            dep["last_scan_day"] = day
-            self.refresh(parts[1], day)
+            did = parts[1]
+            scan = {pkey(p): p["version"] for p in body["packages"]}
+            history = self.scanned.setdefault(did, [])
+            history.append(((day, self.calls), scan, {p: vt(p, v) for p, v in scan.items()}))
+            history.sort()
+            (dep["last_scan_day"], _), self.scans[did], dep["packages"] = history[-1]
+            self.refresh(did, day)
+            if day < self.day:
+                self.late(did)
             return 200, {"deployment": {}}
         if parts[0] == "deployments" and parts[2] == "changes":
             dep = self.deps[parts[1]]
@@ -155,7 +216,8 @@ class Model:  # pylint: disable=too-many-instance-attributes
         deployments = {did: {"criticality": d["criticality"], "windows": frozenset(d["windows"]),
                              "frozen": any(lo <= day <= hi for lo, hi in self.freezes.get(did, ())),
                              "packages": dict(d["packages"])} for did, d in self.deps.items()}
-        exposures = [{"deployment_id": did, "advisory_id": aid, **e}
+        exposures = [{"deployment_id": did, "advisory_id": aid,
+                      "accepted": self.until(did, aid) is not None, **e}
                      for did, held in sorted(self.open.items())
                      for aid, e in sorted(held.items())]
         started = time.perf_counter()
@@ -195,12 +257,14 @@ class Model:  # pylint: disable=too-many-instance-attributes
                 for aid in sorted(self.open[did]):
                     e = self.open[did][aid]
                     a = self.advs[aid]
+                    until = self.until(did, aid)
                     rows.append({"deployment_id": did, "advisory_id": aid,
                                  **named(e["package"]), "via": via[e["package"]],
                                  "version": self.scans[did][e["package"]],
                                  "opened_day": e["opened_day"], "fix_by": e["fix_by"],
                                  "exploited": a["exploited_day"] is not None,
-                                 "overdue": self.day > e["fix_by"]})
+                                 "accepted_until": until,
+                                 "overdue": until is None and self.day > e["fix_by"]})
             return {"exposures": rows, "has_more": False}
         if parts[0] == "deployments":
             d = self.deps[parts[1]]
@@ -213,6 +277,8 @@ class Model:  # pylint: disable=too-many-instance-attributes
             rows = self.get("/exposures", token)["exposures"]
             risk = 0
             for r in rows:
+                if r["accepted_until"] is not None:
+                    continue
                 a = self.advs[r["advisory_id"]]
                 risk += planner.weight(self.deps[r["deployment_id"]]["criticality"],
                                        a["severity"], a["exploited_day"], r["fix_by"], self.day)
@@ -220,11 +286,13 @@ class Model:  # pylint: disable=too-many-instance-attributes
                     "overdue": sum(r["overdue"] for r in rows),
                     "exploited_open": sum(r["exploited"] for r in rows), "risk": risk}
         if parts[0] == "advisories":
-            a = self.advs[parts[1]]
+            a = self.advs.get(parts[1]) or self.withdrawn[parts[1]]
             return {"advisory": {"advisory_id": parts[1], **named(a["package"]),
                                  "ranges": self.original[parts[1]],
                                  "severity": a["severity"], "likelihood": a["likelihood"],
                                  "published_day": a["published_day"],
+                                 "amended_day": a["amended_day"],
+                                 "withdrawn_day": a["withdrawn_day"],
                                  "exploited_day": a["exploited_day"]}}
         raise AssertionError(path)
 
@@ -246,26 +314,26 @@ def main() -> int:
     parser.add_argument("--policies", default="starting,improved")
     parser.add_argument("--size", choices=("sample", "largest"), default="sample")
     parser.add_argument("--sim", default=str(DEFAULT_SIM))
-    parser.add_argument("--profile", choices=("standard", "shared", "staggered"), default="standard")
+    parser.add_argument("--profile", choices=("standard", "shared", "staggered", "interrupted"), default="standard")
     parser.add_argument("--no-audit", action="store_true")
     args = parser.parse_args()
     sys.path.insert(0, args.sim)
     import held      # pylint: disable=import-outside-toplevel
     import world_2   # pylint: disable=import-outside-toplevel
 
-    import world_3
+    import world_4
 
     policies = args.policies.split(",")
-    sizes = world_3.largest(args.profile) if args.size == "largest" else {}
+    sizes = world_4.largest(args.profile) if args.size == "largest" else {}
     table = {p: [] for p in policies}
     print("seed  " + "  ".join(f"{p:>12}" for p in policies) + "   score(last vs first)  "
           "slowest plan")
     for seed in seeds(args.seeds):
-        quarter = world_3.make_quarter(seed, profile=args.profile, **sizes)
+        quarter = world_4.make_quarter(seed, profile=args.profile, **sizes)
         losses, slowest = [], 0.0
         for p in policies:
             model = Model(p)
-            world = world_3.World(quarter, model, 3)
+            world = world_4.World(quarter, model)
             world.play()
             if not args.no_audit:
                 world_2.audit(world)  # current reads only. Historical audit runs over HTTP.

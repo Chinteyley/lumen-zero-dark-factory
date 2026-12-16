@@ -1,8 +1,8 @@
-"""Check Stage 3 rules 3 and 4 on generated quarters or random plain packages.
+"""Check Stage 4 rules 3 and 4 on generated quarters or random plain packages.
 
     python tools/check_plan_rules.py --model --quarters 20 --seed 301 --jobs 4
 
-The --quarters path uses world_3.World.play, including the oracle's conflict,
+The --quarters path uses world_4.World.play, including the oracle's conflict,
 closing-set, slot, freeze and yank checks on every day. It audits current
 reads at the end. The HTTP measurement tool also audits historical reads.
 Without --quarters, the original independent plain-package check follows.
@@ -24,10 +24,10 @@ told the service, computed here independently:
            exposures the checker expects (spec §9) before each plan
 
     # against a running service (reset is called, so never point it at real data):
-    python stage-3/tools/check_plan_rules.py --url http://127.0.0.1:8080 --trials 20
+    python stage-4/tools/check_plan_rules.py --url http://127.0.0.1:8080 --trials 20
 
     # against the in-process model with the planner in this checkout:
-    python stage-3/tools/check_plan_rules.py --model --trials 20
+    python stage-4/tools/check_plan_rules.py --model --trials 20
 
 Exit status 0 when every plan holds, 1 at the first violation (printed with the state it needs).
 """
@@ -331,14 +331,14 @@ def quarter_check(job):
     sys.path.insert(0, sim)
     import model_loss
     import world_2
-    import world_3
+    import world_4
 
-    sizes = world_3.largest(profile) if size == "largest" else {}
-    quarter = world_3.make_quarter(seed, profile=profile, **sizes)
+    sizes = world_4.largest(profile) if size == "largest" else {}
+    quarter = world_4.make_quarter(seed, profile=profile, **sizes)
     losses, slowest, plans = [], 0, 0
     for policy in ("starting", "improved"):
         model = model_loss.Model(policy)
-        world = world_3.World(quarter, model)
+        world = world_4.World(quarter, model)
         world.play()
         world_2.audit(world)
         losses.append(world.result.loss)
@@ -352,7 +352,7 @@ def check_quarters(args):
     from statistics import mean
     import model_loss
 
-    profiles = ("standard", "shared", "staggered")
+    profiles = ("standard", "shared", "staggered", "interrupted")
     jobs = [(p, seed, args.size, args.sim or str(model_loss.DEFAULT_SIM))
             for p in profiles for seed in range(args.seed, args.seed + args.quarters)]
     print("profile seed starting improved change slowest", flush=True)
@@ -368,7 +368,7 @@ def check_quarters(args):
         ref, new = (mean(r[i] for r in rows) for i in (2, 3))
         print(f"{profile} mean {ref:.1f} {new:.1f} {100*(new/ref-1):+.2f}%")
     print(f"ok: {len(jobs)*2} quarters, {sum(r[5] for r in results)} plans checked "
-          f"against Stage 3 rules 3 and 4, slowest {max(r[4] for r in results)*1000:.1f} ms")
+          f"against Stage 4 rules 3 and 4, slowest {max(r[4] for r in results)*1000:.1f} ms")
     return 0
 
 
@@ -380,10 +380,10 @@ def main() -> int:
     parser.add_argument("--trials", type=int, default=20)
     parser.add_argument("--days", type=int, default=25)
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--quarters", type=int, help="world_3 seeds per profile for both policies")
+    parser.add_argument("--quarters", type=int, help="world_4 seeds per profile for both policies")
     parser.add_argument("--size", choices=("sample", "largest"), default="sample")
     parser.add_argument("--jobs", type=int, default=1)
-    parser.add_argument("--sim", help="directory containing world_3.py")
+    parser.add_argument("--sim", help="directory containing world_4.py")
     args = parser.parse_args()
     if args.quarters is not None:
         if not args.model or args.quarters < 1:

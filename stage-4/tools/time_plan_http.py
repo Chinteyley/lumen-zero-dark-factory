@@ -4,7 +4,7 @@ It builds the state through the API: 30 packages with 3,000 releases, 600 adviso
 plan with slots=1000 on several days and prints each response time and the open exposure count
 from GET /summary. It resets the service, so point it only at a test instance.
 
-    python stage-3/tools/time_plan_http.py --url http://127.0.0.1:18082 [--case 4] [--plans 5]
+    python stage-4/tools/time_plan_http.py --url http://127.0.0.1:18082 [--case 4] [--plans 5]
 """
 from __future__ import annotations
 
