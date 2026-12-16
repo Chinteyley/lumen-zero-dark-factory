@@ -1,10 +1,10 @@
 """Compare improved-policy variants on many seeds in the in-process model (tools/model_loss.py).
 
-    python stage-2/tools/sweep.py --seeds 1-8 --variants "H=1" "H=30" "H=30,GAP=1"
+    python stage-3/tools/sweep.py --seeds 1-8 --variants "H=1" "H=30" "H=30,GAP=1"
 
 A variant sets planner module parameters: SUM (AGGREGATE), H (HORIZON), GAP (GAP_POWER),
 B (percentage points per extra day until the next window), E (likelihood percentage).
-S scales shared slot scores as a percentage. The reference column is the starting policy (spec §14). Prints per-seed loss, mean and change.
+The reference column is the starting policy (spec §14). Prints per-seed loss, mean and change.
 """
 from __future__ import annotations
 
@@ -31,15 +31,16 @@ def parse(variant: str) -> dict:
         k, val = part.split("=")
         if k == "LIK":  # original all-or-none switch
             k, val = "E", str(100 * int(val))
-        if k not in NAMES and k != "S":
+        if k not in NAMES:
             raise ValueError(f"unknown parameter {k}")
-        out[NAMES.get(k, k)] = int(val)
+        out[NAMES[k]] = int(val)
     return out
 
 
 def run(job):
-    seed, variant, size, sim, audit = job
+    seed, variant, size, sim, audit, profile = job
     sys.path.insert(0, sim)
+    import world_3
     import world_2  # pylint: disable=import-outside-toplevel
     from app import planner  # pylint: disable=import-outside-toplevel
     # worker processes are reused: restore every parameter before applying this variant
@@ -50,26 +51,14 @@ def run(job):
     for k, val in defaults.items():
         setattr(planner, k, val)
     params = parse(variant)
-    factor = params.pop("S", None)
     for k, val in params.items():
         setattr(planner, k, val)
-    if factor is not None:
-        # Sensitivity experiment. Only change the relative value of shared slots.
-        original = planner.allocate
-
-        def scaled(slots, ranked):
-            return original(slots, [(cost * (100 if p[0] == "plain" else factor), d, p, v)
-                                    for cost, d, p, v in ranked])
-
-        planner.allocate = scaled
-    sizes = world_2.largest() if size == "largest" else {}
+    sizes = world_3.largest(profile) if size == "largest" else {}
     model = model_loss.Model("starting" if variant == "starting" else "improved")
-    world = world_2.World(world_2.make_quarter(seed, **sizes), model, 2)
+    world = world_3.World(world_3.make_quarter(seed, profile=profile, **sizes), model, 3)
     world.play()
     if audit:
         world_2.audit(world)
-    if factor is not None:
-        planner.allocate = original
     return seed, variant, world.result.loss, model.slowest
 
 
@@ -77,6 +66,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--seeds", default="1-8")
     parser.add_argument("--variants", nargs="+", default=["SUM=1"])
+    parser.add_argument("--profile", choices=("standard", "shared", "staggered"), default="standard")
     parser.add_argument("--size", choices=("sample", "largest"), default="sample")
     parser.add_argument("--sim", default=str(model_loss.DEFAULT_SIM))
     parser.add_argument("--audit", action="store_true")
@@ -84,7 +74,7 @@ def main() -> int:
     args = parser.parse_args()
     seeds = model_loss.seeds(args.seeds)
     variants = ["starting", *args.variants]
-    jobs = [(s, v, args.size, args.sim, args.audit) for s in seeds for v in variants]
+    jobs = [(s, v, args.size, args.sim, args.audit, args.profile) for s in seeds for v in variants]
     with ProcessPoolExecutor(args.jobs) as pool:
         results = list(pool.map(run, jobs))
     loss = {(s, v): l for s, v, l, _ in results}
