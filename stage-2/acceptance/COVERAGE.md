@@ -237,14 +237,14 @@ everything). Starting policy: `DOCKER_ENV=PLANNER_POLICY=starting stage-2/accept
 | L293 | SD::test_dashboard_flow_in_browser (`input` of type text/password) |
 | L294 | SD::test_dashboard_flow_in_browser |
 | L295 | SD::test_dashboard_flow_in_browser (refresh after a new advisory shows it; token and filter kept) |
-| L296 | SD::test_dashboard_flow_in_browser (team, feed, scanner, unknown, empty tokens; after a success too), SD::test_dashboard_rotated_ops_token |
-| L297 | SD::expect_fleet (five values == GET /summary), SD::test_dashboard_empty_fleet_and_after_reset |
+| L296 | SD::test_dashboard_flow_in_browser (team, feed, scanner, unknown, empty tokens; after a success too), SD::test_dashboard_rotated_ops_token, SD::test_dashboard_ops_token_with_trailing_space_is_denied (D29) |
+| L297 | SD::expect_fleet (five values == GET /summary), SD::test_dashboard_empty_fleet_and_after_reset, SD::test_dashboard_integers_beyond_double_precision |
 | L298 | SD::test_dashboard_flow_in_browser (`SELECT`, five option values, each choice shows its rows) |
 | L299 | SD::expect_fleet (container children == first 50 of GET /exposures in order, 64 exposures exist), SD::test_dashboard_empty_fleet_and_after_reset |
 | L300 | SD::expect_fleet (row visible) |
 | L301 | SD::expect_fleet (`heron libz` form) |
 | L302 | SD::expect_fleet (versions scanned in non-release spellings) |
-| L303 | SD::expect_fleet |
+| L303 | SD::expect_fleet, SD::test_dashboard_integers_beyond_double_precision (fix_by past 2^53) |
 | L304 | SD::expect_fleet (exploited, overdue, open; exploited+overdue → exploited) |
 | L305 | SD::test_dashboard_flow_in_browser (nothing visible before open, nothing after failed opens) |
 | L310 | SP::test_starting_policy_slots_and_pass_over, SP::test_starting_policy_never_yanked_or_frozen, SR (every plan) [starting] |

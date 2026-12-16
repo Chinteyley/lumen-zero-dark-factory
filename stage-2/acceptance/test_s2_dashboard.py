@@ -222,3 +222,34 @@ def test_dashboard_rotated_ops_token(w, page):                        # L296, L0
     expect_error(page)
     open_with(page, h.OPS)
     expect_fleet(page, w)
+
+
+def test_dashboard_integers_beyond_double_precision(w, page):       # L297, L303, L011, L030
+    """Days have no maximum (L030) and arithmetic is exact (L011): the page must show the
+    API's digits, not a JavaScript Number's rounding. 2**53 + 1 is the first integer a
+    double cannot hold; fix_by adds 30 days for severity 75."""
+    day = 2**53 + 1
+    ok(w.release("libz", "1.0.0", 0), 201)
+    ok(w.scan("d1", 0, {"libz": "1.0.0"}))
+    ok(w.advise("A1", severity=75, day=day), 201)
+    page.goto(f"{h.BASE_URL}/dashboard")
+    open_with(page, h.OPS)
+    want = expect_fleet(page, w)
+    assert [(e["advisory_id"], e["fix_by"]) for e in want] == [("A1", day + 30)]
+    later = 10**30 + 7                       # the refreshed view must be exact too (L295)
+    ok(w.advise("A2", severity=75, day=later), 201)
+    page.click('[data-testid="dashboard-refresh"]')
+    want = expect_fleet(page, w)
+    assert {e["advisory_id"]: e["fix_by"] for e in want} == {"A1": day + 30, "A2": later + 30}
+
+
+def test_dashboard_ops_token_with_trailing_space_is_denied(w, page):  # L296, D29
+    """A browser strips trailing whitespace from header values, so sending '<ops> ' as typed
+    would authenticate as ops. The page must treat it as a token that is not ops."""
+    page.goto(f"{h.BASE_URL}/dashboard")
+    open_with(page, h.OPS + " ")
+    expect_error(page)
+    open_with(page, h.OPS + "\t")
+    expect_error(page)
+    open_with(page, h.OPS)
+    expect_fleet(page, w)
