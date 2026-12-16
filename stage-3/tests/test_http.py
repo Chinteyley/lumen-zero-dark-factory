@@ -170,3 +170,63 @@ def test_yank_and_freeze_survive_kill(proc):
         proc.start()
     status, reply = proc.call("POST", "/yanks", FEED, release, "y2")
     assert (status, reply["error"]["code"]) == (409, "already_yanked")
+
+
+# --- D40: no Nagle delay on keep-alive connections -----------------------------------------
+
+def test_hundred_keep_alive_gets_over_one_connection_are_fast(proc):  # D40 L027
+    """Each response used to wait ~40 ms for the client's delayed ACK (Nagle) in a container;
+    100 requests over one kept-alive connection must finish well under 1 s."""
+    import http.client  # pylint: disable=import-outside-toplevel
+    connection = http.client.HTTPConnection("127.0.0.1", proc.port, timeout=5)
+    try:
+        for path, headers in (("/health", {}), ("/summary", {"Authorization": f"Bearer {OPS}"})):
+            started = time.monotonic()
+            for _ in range(100):
+                connection.request("GET", path, headers=headers)
+                response = connection.getresponse()
+                assert response.status == 200 and response.read()
+            took = time.monotonic() - started
+            assert took < 0.5, f"100 keep-alive GET {path} took {took:.3f} s"
+    finally:
+        connection.close()
+
+
+def test_accepted_connections_set_tcp_nodelay():  # D40
+    from app.server import make_server  # pylint: disable=import-outside-toplevel
+    server = make_server(None, 0)
+    try:
+        with socket.create_connection(server.server_address, timeout=5):
+            conn, _ = server.get_request()
+            try:
+                assert conn.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY) != 0
+            finally:
+                conn.close()
+    finally:
+        server.server_close()
+
+
+class _Writes:  # pylint: disable=too-few-public-methods
+    """A wfile that records each write."""
+
+    def __init__(self):
+        self.writes = []
+
+    def write(self, data):
+        """Record one write."""
+        self.writes.append(bytes(data))
+
+
+@pytest.mark.parametrize("answer", [{"status": "ok"}, None])
+def test_status_headers_and_body_leave_in_one_write(answer):  # D40
+    from app.server import Handler  # pylint: disable=import-outside-toplevel
+    handler = Handler.__new__(Handler)
+    handler.request_version, handler.requestline, handler.command = "HTTP/1.1", "GET / HTTP/1.1", "GET"
+    handler.client_address, handler.close_connection = ("127.0.0.1", 0), False
+    handler.wfile = _Writes()
+    handler._send(200, answer)  # pylint: disable=protected-access
+    write, = handler.wfile.writes
+    head, _, body = write.partition(b"\r\n\r\n")
+    assert head.startswith(b"HTTP/1.1 200 ")
+    assert body == (b'{"status":"ok"}' if answer else b"")
+    assert f"Content-Length: {len(body)}".encode() in head
