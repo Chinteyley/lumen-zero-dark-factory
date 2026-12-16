@@ -380,11 +380,15 @@ def _no_constant(name):
 
 
 def _query(query, allowed):
-    """The query parameters as a dict, or None when one is unknown or repeated (D5, D33)."""
+    """Defer repeated temporal parameters to their normal place in check order (D45)."""
     params = {}
     for name, value in parse_qsl(query, keep_blank_values=True):
-        if name not in allowed or name in params:
+        if name not in allowed:
             return None
+        if name in params:
+            if name not in ("as_of", "known"):
+                return None
+            value = ""  # Invalid day, even if the values were identical.
         params[name] = value
     return params
 
