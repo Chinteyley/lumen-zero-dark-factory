@@ -103,7 +103,8 @@ class State:  # pylint: disable=too-many-instance-attributes
         self.held = {d: set() for d in self.deployments}   # deployment -> {advisory_id}
         self.plans = {}             # day -> plan record
         self.highest = 0            # the highest accepted day (spec §3)
-        self._order = None          # sorted exposure keys, rebuilt after a change
+        self._order = {}            # optional ecosystem -> sorted exposure keys
+        self._summary = None
         # The planner's read-only views (decision D10 interface), cached between plans and
         # dropped for the one deployment, advisory or package a write touches.
         self._view_deployments = {}
@@ -154,32 +155,50 @@ class State:  # pylint: disable=too-many-instance-attributes
                 "exploited": advisory["exploited_day"] is not None,
                 "overdue": self.highest > exposure["fix_by"]}
 
-    def ordered_exposures(self):
-        """Open exposure keys in deployment_id, then advisory_id order (spec §9)."""
-        if self._order is None:
-            self._order = sorted(self.exposures)
-        return self._order
+    def ordered_exposures(self, ecosystem):
+        """Build each filtered order once until an exposure opens or closes."""
+        if None not in self._order:
+            self._order[None] = sorted(self.exposures)
+        if ecosystem not in self._order:
+            self._order[ecosystem] = [key for key in self._order[None]
+                                      if self.exposures[key]["package"][0] == ecosystem]
+        return self._order[ecosystem]
+
+    @staticmethod
+    def _visible_keys(order, start, deployment_ids):
+        """Jump directly to each visible deployment, even when a team has no rows."""
+        if deployment_ids is None:
+            for index in range(start, len(order)):
+                yield order[index]
+            return
+        for deployment_id in sorted(deployment_ids):
+            start = bisect.bisect_left(order, (deployment_id,), lo=start)
+            while start < len(order) and order[start][0] == deployment_id:
+                yield order[start]
+                start += 1
 
     def exposure_page(self, deployment_ids, after, limit, ecosystem):
         """A page of open exposures limited to `deployment_ids` (None: all), after the pair
         `after` (None: from the start). Returns (records, has_more)."""
-        order = self.ordered_exposures()
+        order = self.ordered_exposures(ecosystem)
         start = 0 if after is None else bisect.bisect_right(order, after)
         page, has_more = [], False
-        for index in range(start, len(order)):
-            key = order[index]
-            if deployment_ids is not None and key[0] not in deployment_ids:
-                continue
-            if ecosystem is not None and self.exposures[key]["package"][0] != ecosystem:
-                continue
+        for key in self._visible_keys(order, start, deployment_ids):
             if len(page) == limit:
                 has_more = True
                 break
             page.append(self.exposure_record(key))
         return page, has_more
 
+    def accepted(self, day):
+        """After a successful command, even a same-day write can change fleet risk."""
+        self.highest = day
+        self._summary = None
+
     def summary(self):
         """GET /summary (spec §11), as of the highest accepted day."""
+        if self._summary is not None:
+            return self._summary.copy()
         day = self.highest
         overdue = exploited = risk = 0
         for (deployment_id, advisory_id), exposure in self.exposures.items():
@@ -188,8 +207,9 @@ class State:  # pylint: disable=too-many-instance-attributes
             exploited += advisory["exploited_day"] is not None
             risk += weight(self.deployments[deployment_id]["criticality"], advisory["severity"],
                            advisory["exploited_day"], day, exposure["fix_by"])
-        return {"day": day, "open_exposures": len(self.exposures), "overdue": overdue,
-                "exploited_open": exploited, "risk": risk}
+        self._summary = {"day": day, "open_exposures": len(self.exposures), "overdue": overdue,
+                         "exploited_open": exploited, "risk": risk}
+        return self._summary.copy()
 
     # --- exposures (spec §1 rule 2, §9) --------------------------------------------------
 
@@ -200,12 +220,12 @@ class State:  # pylint: disable=too-many-instance-attributes
             "package": advisory["package"], "opened_day": day,
             "fix_by": fix_by(day, advisory["severity"])}
         self.held[deployment_id].add(advisory_id)
-        self._order = None
+        self._order.clear()
 
     def _close(self, deployment_id, advisory_id):
         del self.exposures[(deployment_id, advisory_id)]
         self.held[deployment_id].discard(advisory_id)
-        self._order = None
+        self._order.clear()
 
     def _holding(self, deployment_id):
         """The advisories a deployment is exposed to by what it runs now."""

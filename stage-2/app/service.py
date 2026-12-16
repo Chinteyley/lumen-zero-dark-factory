@@ -206,7 +206,7 @@ class Book:
                 status, answer = state.plan(body, forced)
         except Refusal as refusal:
             return error(refusal.status, refusal.code, refusal.message)
-        state.highest = max(state.highest, body["day"])     # only on 200/201 (spec §3)
+        state.accepted(body["day"])     # only on 200/201 (spec §3)
         return status, answer
 
     def remember(self, caller, key, path, body, status, answer, legacy=False):

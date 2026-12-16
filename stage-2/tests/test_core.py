@@ -725,3 +725,25 @@ def test_stage_1_import_keeps_old_replies_and_extends_the_quarter(c):
         assert document["version"] == 2
     assert c.plan(14)[1]["plan"]["upgrades"] == []
     assert c.exposures()[0]["overdue"] is True
+
+
+def test_read_caches_follow_same_day_writes_and_new_day(c):
+    libz(c)
+    c.advise(severity=95)
+    query = "ecosystem=plain"
+    assert c.exposures("team-t1", query=query) == []
+    assert c.get("/summary", OPS)[1]["risk"] == 0
+    for d in ("d3", "d2", "d1"):
+        c.scan(d, libz="1.0.0")
+    assert c.get("/summary", OPS)[1]["risk"] == 9 * 95
+    assert c.get("/summary", OPS)[1]["risk"] == 9 * 95
+    assert [e["deployment_id"] for e in c.exposures("team-t1", query=query)] == ["d1", "d3"]
+    assert c.exposures("team-t1", query=query + "&after=d1/A1")[0]["deployment_id"] == "d3"
+    assert c.exposures("team-t1", query=query + "&after=d3/A1") == []
+    c.post("/advisories/A1/exploited", FEED, {"day": 0})
+    assert c.get("/summary", OPS)[1]["risk"] == 9 * 95 * 10
+    c.scan("d3")
+    assert c.exposures("team-t1", query=query + "&after=d1/A1") == []
+    assert c.get("/summary", OPS)[1]["risk"] == 8 * 95 * 10
+    c.post("/freezes", OPS, {"deployment_id": "d2", "from": 8, "until": 8, "day": 8})
+    assert c.get("/summary", OPS)[1]["risk"] == 8 * 95 * 50
