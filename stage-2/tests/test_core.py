@@ -520,3 +520,208 @@ def test_foreign_imports_change_nothing(c, tamper):  # L185
     assert other.release("9.9.9")[0] == 409
     for junk in ({}, [], {"teams": []}):
         assert other.call("POST", "/_test/import", body=junk)[0] == 422
+
+
+# --- stage 2 packages, versions and filters --------------------------------------------
+
+@pytest.mark.parametrize("bad", [None, [], 0, True, {}, "Wren", "", "new"])
+def test_invalid_ecosystem(c, bad):
+    row = {"ecosystem": bad, "package": "libz", "version": "1.0.0"}
+    for path in ("/releases", "/yanks"):
+        assert c.post(path, FEED, {**row, "day": 0})[0] == 422
+    assert c.advise(ecosystem=bad)[0] == 422
+    assert c.post("/deployments/d1/scans", SCANNER, {"day": 0, "packages": [row]})[0] == 422
+
+
+def test_distinct_packages_and_filtered_paging(c):
+    packages = [{"ecosystem": eco, "package": "libz", "version": "1.0.0"}
+                for eco in ("wren", "heron", "crane", "plain")]
+    for item in packages:
+        assert c.post("/releases", FEED, {**item, "day": 0})[0] == 201
+    for d in ("d1", "d2", "d3"):
+        status, answer = c.post(f"/deployments/{d}/scans", SCANNER,
+                                {"day": 0, "packages": packages})
+        assert status == 200
+        assert answer["deployment"]["packages"] == sorted(packages, key=lambda p: p["ecosystem"])
+    for item in packages:
+        eco = item["ecosystem"]
+        assert c.advise(eco, ecosystem=eco)[0] == 201
+    assert len(c.exposures()) == 12
+    assert c.post("/deployments/d1/scans", SCANNER, {"day": 0, "packages": [
+        packages[-1], {"package": "libz", "version": "1.0.0"}]})[0] == 422
+    for query in ("ecosystem=", "ecosystem=Crane", "ecosystem=wren&ecosystem=plain"):
+        assert c.get("/exposures", OPS, query)[0] == 422
+    assert c.get("/exposures", "team-t1", "ecosystem=bad&deployment_id=d2")[0] == 404
+    query = "ecosystem=heron&limit=1"
+    _, page = c.get("/exposures", "team-t1", query)
+    assert page["has_more"] and page["exposures"][0]["deployment_id"] == "d1"
+    _, page = c.get("/exposures", "team-t1", query + "&after=d1/heron")
+    assert not page["has_more"]
+    assert [(e["deployment_id"], e["ecosystem"]) for e in page["exposures"]] == [("d3", "heron")]
+
+
+@pytest.mark.parametrize("eco, released, alias, target, bound", [
+    ("wren", "1.0.0+exp", "1.0.0+other", "2.0.0+build", "2.0.0"),
+    ("heron", "1", "0!1.0", "2.0", "2"),
+    ("crane", "01", "0:1-0", "2-0", "02"),
+])
+def test_aliases_keep_record_spelling(c, eco, released, alias, target, bound):
+    package = {"ecosystem": eco, "package": "libz"}
+    first = {**package, "version": released, "day": 0}
+    assert c.post("/releases", FEED, first) == (201, {"release": first})
+    assert code(c.post("/releases", FEED, {**first, "version": alias})[1]) == "already_released"
+    assert c.post("/releases", FEED, {**first, "version": target})[0] == 201
+    assert c.advise(ecosystem=eco, ranges=[{"introduced": released, "fixed": alias}])[0] == 422
+    ranges = [{"introduced": released, "fixed": bound}]
+    assert c.advise(ecosystem=eco, ranges=ranges)[1]["advisory"]["ranges"] == ranges
+    for day, text in enumerate((released, alias)):
+        packages = [{**package, "version": text}]
+        _, answer = c.post("/deployments/d3/scans", SCANNER, {"day": day, "packages": packages})
+        assert answer["deployment"]["packages"] == packages
+        exposure, = c.exposures()
+        assert (exposure["opened_day"], exposure["fix_by"], exposure["version"]) == (0, 30, text)
+    assert c.plan(1)[1]["plan"]["upgrades"] == [
+        {"deployment_id": "d3", **package, "version": target}]
+
+
+def test_yank_release_history_and_retries(c):
+    release = {"ecosystem": "heron", "package": "libz", "version": "2.0", "day": 0}
+    alias = {**release, "version": "0!2"}
+    for token in (SCANNER, OPS, "team-t1"):
+        assert c.post("/yanks", token, alias)[0] == 403
+    assert c.post("/yanks", None, alias)[0] == 401
+    assert c.post("/yanks", FEED, alias, key=False)[0] == 422
+    assert code(c.post("/yanks", FEED, alias, key="miss")[1]) == "unknown_release"
+    assert c.post("/releases", FEED, release)[0] == 201
+    assert code(c.post("/yanks", FEED, alias, key="miss")[1]) == "unknown_release"
+    assert c.post("/yanks", FEED, alias, key="ok") == (200, {"yank": release})
+    assert code(c.post("/yanks", FEED, release, key="ok")[1]) == "idempotency_key_reuse"
+    assert code(c.post("/yanks", FEED, release)[1]) == "already_yanked"
+    assert code(c.post("/releases", FEED, alias)[1]) == "already_released"
+    assert c.post("/deployments/d1/scans", SCANNER, {"day": 1, "packages": [
+        {"ecosystem": "heron", "package": "libz", "version": "2"}]})[0] == 200
+    assert code(c.post("/yanks", FEED, release)[1]) == "stale_time"
+    assert c.post("/yanks", FEED, alias, key="ok") == (200, {"yank": release})
+
+
+def test_freeze_permissions_validation_and_order(c):
+    freeze = {"deployment_id": "d1", "day": 2, "from": 2, "until": 4}
+    for invalid in ({"day": True}, {"from": 1}, {"until": 1}, {"until": 3.0},
+                    {"from": False}, {"deployment_id": "bad/id"}, {"other": 2}):
+        assert c.post("/freezes", OPS, {**freeze, **invalid})[0] == 422
+    assert c.post("/freezes", OPS, freeze, key=False)[0] == 422
+    for token in (SCANNER, FEED):
+        assert c.post("/freezes", token, {})[0] == 403
+    assert c.post("/freezes", "team-t2", freeze, key="f")[0] == 404
+    assert c.post("/freezes", OPS, {**freeze, "deployment_id": "missing"})[0] == 404
+    assert c.post("/freezes", "team-t1", freeze, key="f") == (201, {"freeze": freeze})
+    assert c.post("/freezes", OPS, freeze, key="f")[0] == 201
+    assert code(c.post("/freezes", OPS, {**freeze, "day": 1}, key="f")[1]) == "idempotency_key_reuse"
+    assert code(c.post("/freezes", "team-t2", {**freeze, "day": 1})[1]) == "stale_time"
+    assert c.post("/tokens", OPS, {"team_id": "t1", "token": "fresh", "day": 5})[0] == 200
+    assert c.post("/freezes", "fresh", freeze, key="f") == (201, {"freeze": freeze})
+
+
+def test_shared_slot_and_history_across_transfer(c, tmp_path, monkeypatch):
+    # Isolate the service from either policy. The planner can return multiple
+    # deployments for one slot and must see just the eligible releases.
+    from app import planner
+    package = ("heron", "libz")
+    for text in ("1.0", "2.0", "3.0"):
+        assert c.post("/releases", FEED, {"ecosystem": "heron", "package": "libz",
+                                          "version": text, "day": 0})[0] == 201
+    c.advise(ecosystem="heron", ranges=[{"introduced": None, "fixed": "2"}])
+    for d in ("d1", "d2", "d3"):
+        assert c.post(f"/deployments/{d}/scans", SCANNER, {"day": 0, "packages": [
+            {"ecosystem": "heron", "package": "libz", "version": "1"}]})[0] == 200
+
+    def choose(day, slots, deployments, advisories, exposures, releases):
+        assert slots == 1 and day == 0 and len(exposures) == 3
+        assert advisories["A1"]["package"] == package
+        return [(d, package, releases[package][1]) for d in sorted(deployments)]
+
+    monkeypatch.setattr(planner, "make_plan", choose)
+    body = {"day": 0, "slots": 1}
+    answer = c.post("/plans", OPS, body, key="plan")
+    assert len(answer[1]["plan"]["upgrades"]) == 3
+    yank = {"ecosystem": "heron", "package": "libz", "version": "2", "day": 0}
+    assert c.post("/yanks", FEED, yank, key="y")[0] == 200
+    for start, end in ((0, 1), (1, 2), (4, 4)):
+        freeze = {"deployment_id": "d3", "day": 0, "from": start, "until": end}
+        assert c.post("/freezes", OPS, freeze)[0] == 201
+    _, document = c.call("GET", "/_test/export")
+    other = Client(tmp_path / "other")
+    assert other.call("POST", "/_test/import", body=document)[0] == 204
+    other.restart()
+    assert other.post("/plans", OPS, body, key="plan") == answer
+    assert other.post("/yanks", FEED, yank, key="y")[0] == 200
+    state = other.service.book.state
+    for day in range(6):
+        deployments, _, _, targets = state.planner_inputs(day)
+        assert deployments["d3"]["frozen"] == (day in (0, 1, 2, 4))
+        assert [state.released[package, k] for k in targets[package]] == ["1.0", "3.0"]
+    with pytest.raises(RuntimeError, match="frozen"):
+        state.check_rule_3(1, 1, [("d3", package, targets[package][1])])
+    with pytest.raises(RuntimeError, match="yanked"):
+        state.check_rule_3(3, 1, [("d3", package, state.releases[package][1])])
+
+
+def test_stage_1_import_keeps_old_replies_and_extends_the_quarter(c):
+    """Build a v1 export with its original JSON shapes and independent v1 checksum."""
+    import hashlib
+    import json
+
+    package = {"package": "libz", "version": "1.0.0"}
+    target = {"package": "libz", "version": "1.2.0"}
+    advisory = {"advisory_id": "A1", "package": "libz",
+                "ranges": [{"introduced": None, "fixed": "1.2.0"}],
+                "severity": 95, "likelihood": 1}
+    deployment = {"deployment_id": "d1", "team_id": "t1", "criticality": 3,
+                  "windows": [0], "packages": [package], "last_scan_day": 2}
+    plan = {"day": 7, "slots": 1}
+    records = [{"t": "reset", "body": fleet_body()}]
+
+    def request(caller, path, body, status, response):
+        records.append({"t": "req", "c": caller, "k": str(len(records)), "p": path,
+                        "b": body, "s": status, "r": response})
+
+    for row in (package, target):
+        request("feed", "/releases", {**row, "day": 0}, 201, {"release": {**row, "day": 0}})
+    request("feed", "/releases", {**target, "day": 0}, 409,
+            {"error": {"code": "already_released", "message": "libz 1.2.0 is released"}})
+    request("feed", "/advisories", {**advisory, "day": 1}, 201,
+            {"advisory": {**advisory, "published_day": 1, "exploited_day": None}})
+    request("scanner", "/deployments/d1/scans", {"day": 2, "packages": [package]}, 200,
+            {"deployment": deployment})
+    request("ops", "/tokens", {"role": "feed", "token": "new-feed", "day": 5}, 200,
+            {"token": {"role": "feed", "day": 5}})
+    request("ops", "/plans", plan, 201,
+            {"plan": {**plan, "upgrades": [{"deployment_id": "d1", **target}]}})
+
+    digest = hashlib.sha256(b"exposure-export-v1\n")
+    for record in records:
+        digest.update(json.dumps(record, separators=(",", ":"), sort_keys=True).encode() + b"\n")
+    document = {"format": "exposure-export", "version": 1,
+                "records": records, "digest": digest.hexdigest()}
+    tokens = {"feed": "new-feed", "scanner": SCANNER, "ops": OPS}
+    for _ in range(2):
+        assert c.call("POST", "/_test/import", body=document)[0] == 204
+        c.restart()
+        for entry in records[1:]:
+            status, answer = c.post(entry["p"], tokens[entry["c"]], entry["b"], key=entry["k"])
+            assert status == entry["s"]
+            assert json.dumps(answer) == json.dumps(entry["r"])
+        assert c.get("/summary", OPS)[1]["day"] == 7
+        assert code(c.plan(7)[1]) == "already_planned"
+        assert c.get("/deployments/d1", OPS)[1]["deployment"]["packages"] == [
+            {"ecosystem": "plain", **package}]
+        assert c.get("/advisories/A1", OPS)[1]["advisory"]["ecosystem"] == "plain"
+        row, = c.exposures(query="ecosystem=plain")
+        assert (row["opened_day"], row["fix_by"]) == (2, 9)
+        assert c.release("9.0.0", day=7)[0] == 401
+        assert code(c.post("/tokens", OPS, {"role": "feed", "token": FEED, "day": 7})[1]) == "token_taken"
+        assert c.post("/yanks", "new-feed", {**target, "day": 7}, key="new-yank")[0] == 200
+        _, document = c.call("GET", "/_test/export")
+        assert document["version"] == 2
+    assert c.plan(14)[1]["plan"]["upgrades"] == []
+    assert c.exposures()[0]["overdue"] is True

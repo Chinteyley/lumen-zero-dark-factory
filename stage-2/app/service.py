@@ -10,6 +10,7 @@ import os
 import re
 import sys
 import threading
+from pathlib import Path
 from urllib.parse import parse_qsl, unquote
 
 from . import validation as v
@@ -18,8 +19,8 @@ from .state import Refusal, State, parse_reset
 from .storage import Log, canonical
 
 EXPORT_FORMAT = "exposure-export"
-EXPORT_VERSION = 1
-EXPORT_SALT = b"exposure-export-v1\n"
+EXPORT_VERSION = 2
+DASHBOARD = Path(__file__).with_name("dashboard.html")
 MAX_KEY = 200                                   # spec §12: Idempotency-Key length
 
 
@@ -29,19 +30,27 @@ def error(status, code, message):
 
 
 class Raw:  # pylint: disable=too-few-public-methods
-    """An answer body already encoded as JSON."""
+    """An answer body ready for the wire."""
 
-    def __init__(self, data):
+    def __init__(self, data, content_type="application/json"):
         self.data = data
+        self.content_type = content_type
 
 
-# --- the state-changing requests (spec §12 lists all seven) ----------------------------
+# --- the state-changing requests (spec §12, yanks and freezes) ----------------------------
 
 def _release_body(body):
     v.obj(body, ("package", "version", "day"), ("ecosystem",))
     ecosystem, _ = v.package_key(body)
     v.version(ecosystem, body["version"])
     v.day(body["day"])
+
+
+def _freeze_body(body):
+    v.obj(body, ("deployment_id", "from", "until", "day"))
+    v.ident(body["deployment_id"], "deployment_id")
+    start = v.integer(body["from"], "from", v.day(body["day"]))
+    v.integer(body["until"], "until", start)
 
 
 def _advisory_body(body):
@@ -107,6 +116,8 @@ def _plan_body(body):
 
 # (pattern, kind, the caller allowed, what the path id names, body check)
 COMMANDS = [
+    (re.compile(r"/yanks"), "yank", "feed", None, _release_body),
+    (re.compile(r"/freezes"), "freeze", "team_or_ops", None, _freeze_body),
     (re.compile(r"/releases"), "release", "feed", None, _release_body),
     (re.compile(r"/advisories"), "advisory", "feed", None, _advisory_body),
     (re.compile(r"/advisories/([^/]+)/exploited"), "exploited", "feed", "advisory",
@@ -132,6 +143,13 @@ def command_for(path):
         if found:
             return kind, allowed, names, (found.group(1) if found.groups() else None), check
     return None
+
+
+def permitted(caller, allowed):
+    """Use the same permission checks for live requests and imported requests."""
+    if allowed == "team_or_ops":
+        return caller == "ops" or State.team_of(caller) is not None
+    return caller == allowed
 
 
 def path_id_known(state, names, path_id):
@@ -170,6 +188,10 @@ class Book:
         try:
             if kind == "release":
                 status, answer = state.release(body)
+            elif kind == "yank":
+                status, answer = state.yank(body)
+            elif kind == "freeze":
+                status, answer = state.freeze(caller, body)
             elif kind == "advisory":
                 status, answer = state.advisory(body)
             elif kind == "exploited":
@@ -187,11 +209,14 @@ class Book:
         state.highest = max(state.highest, body["day"])     # only on 200/201 (spec §3)
         return status, answer
 
-    def remember(self, caller, key, path, body, status, answer):
+    def remember(self, caller, key, path, body, status, answer, legacy=False):
         """Store an answer for retries; returns the log line that records it."""
         self.keys[(caller, key)] = (path, canonical(body), status, answer)
-        line = canonical({"t": "req", "c": caller, "k": key, "p": path, "b": body,
-                          "s": status, "r": answer})
+        record = {"t": "req", "c": caller, "k": key, "p": path, "b": body,
+                  "s": status, "r": answer}
+        if legacy:
+            record["legacy"] = True
+        line = canonical(record)
         self.lines.append(line)
         return line
 
@@ -209,31 +234,47 @@ class Book:
             raise ValueError("malformed record")
         if caller not in self.state.caller_token or (caller, key) in self.keys:
             raise ValueError("record names an unknown caller or a used key")
-        if not 1 <= len(key) <= MAX_KEY or command_for(path) is None:
+        command = command_for(path)
+        if not 1 <= len(key) <= MAX_KEY or command is None or not permitted(caller, command[1]):
             raise ValueError("malformed record")
-        kind = command_for(path)[0]
+        kind = command[0]
+        legacy = record.get("legacy", False)
+        if legacy and (kind in ("yank", "freeze") or "ecosystem" in body or
+                       any("ecosystem" in item for item in body.get("packages", []))):
+            raise ValueError("stage 2 request in stage 1 history")
         forced = record["r"] if kind == "plan" and record["s"] == 201 else None
         if forced is not None:
-            _check_forced_plan(forced)
+            _check_forced_plan(forced, legacy)
         status, answer = self.run(caller, path, body, forced)
+        if legacy:
+            _legacy_reply(answer)
         if status != record["s"] or answer != record["r"]:
             raise ValueError(f"record of {path} does not replay to its answer")
-        self.remember(caller, key, path, body, status, answer)
+        self.remember(caller, key, path, body, status, answer, legacy)
 
 
-def _check_forced_plan(forced):
+def _legacy_reply(answer):
+    """Only the retry response uses stage 1 shapes. The live state stays in stage 2."""
+    record = next(iter(answer.values()))
+    record.pop("ecosystem", None)
+    for item in record.get("packages", ()) or record.get("upgrades", ()):
+        item.pop("ecosystem", None)
+
+
+def _check_forced_plan(forced, legacy):
     """The shape of a plan record replayed from a log or an import."""
     plan = forced.get("plan") if isinstance(forced, dict) else None
     if not isinstance(plan, dict) or not isinstance(plan.get("upgrades"), list):
         raise ValueError("malformed plan record")
     for upgrade in plan["upgrades"]:
-        v.obj(upgrade, ("deployment_id", "ecosystem", "package", "version"))
+        fields = ("deployment_id", "package", "version")
+        v.obj(upgrade, fields if legacy else (*fields, "ecosystem"))
         v.ident(upgrade["deployment_id"], "deployment_id")
 
 
-def digest(lines):
+def digest(lines, version=EXPORT_VERSION):
     """The digest an export carries, so that an import accepts only what we produced."""
-    hashed = hashlib.sha256(EXPORT_SALT)
+    hashed = hashlib.sha256(f"exposure-export-v{version}\n".encode("ascii"))
     for line in lines:
         hashed.update(line.encode("ascii"))
         hashed.update(b"\n")
@@ -272,6 +313,10 @@ class Service:
         """Answer one request. `keys` is the list of Idempotency-Key header values.
         Returns (status, answer dict, Raw or None)."""
         path = unquote(raw_path)
+        if path == "/dashboard":
+            if method != "GET":
+                return error(405, "method_not_allowed", "use GET")
+            return 200, Raw(DASHBOARD.read_bytes(), "text/html; charset=utf-8")
         if path == "/health":
             return (200, {"status": "ok"}) if method == "GET" else \
                 error(405, "method_not_allowed", "use GET")
@@ -309,7 +354,7 @@ class Service:
     def _command(self, caller, path, command, body, keys):  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-return-statements
         state = self.book.state
         _, allowed, names, path_id, check = command
-        if caller != allowed:
+        if not permitted(caller, allowed):
             return error(403, "forbidden", "this caller may not make this call")
         if not path_id_known(state, names, path_id):
             return error(404, "not_found", f"no {names} {path_id}")
@@ -451,17 +496,23 @@ class Service:
         """The book an export rebuilds, or None when the document is not one of ours."""
         try:
             v.obj(document, ("digest", "format", "records", "version"))
-            if document["format"] != EXPORT_FORMAT or document["version"] != EXPORT_VERSION \
-                    or not isinstance(document["records"], list):
+            version, records = document["version"], document["records"]
+            if (document["format"] != EXPORT_FORMAT or type(version) is not int
+                    or version not in (1, EXPORT_VERSION) or not isinstance(records, list)):
                 return None
-            lines = [canonical(record) for record in document["records"]]
-            if document["digest"] != digest(lines):
+            if document["digest"] != digest(map(canonical, records), version):
                 return None
             book = Book()
-            for record in document["records"]:
+            for index, record in enumerate(records):
+                if (record["t"] == "reset") != (index == 0):
+                    return None
+                if version == 1 and record["t"] == "req":
+                    if "legacy" in record:
+                        return None
+                    record = {**record, "legacy": True}
                 book.replay(record)
-            if book.lines != lines:
-                return None
+                if book.lines[-1] != canonical(record):
+                    return None
             return book
         except (v.Invalid, ValueError, KeyError, TypeError, AttributeError, RuntimeError):
             return None

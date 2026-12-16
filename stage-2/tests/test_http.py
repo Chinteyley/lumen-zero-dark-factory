@@ -148,3 +148,25 @@ def test_kill_keeps_every_answer(proc):  # L029 L176
                      {"package": "libz", "version": "1.0.0", "day": 0}, "r")[0] == 201
     assert proc.call("POST", "/releases", FEED,
                      {"package": "libz", "version": "1.0.0", "day": 2}, "r2")[0] == 409
+
+
+def test_public_dashboard(proc):  # L290 D26
+    with urllib.request.urlopen(f"http://127.0.0.1:{proc.port}/dashboard", timeout=1) as page:
+        assert page.status == 200
+        assert page.headers["Content-Type"] == "text/html; charset=utf-8"
+        assert page.read() == (STAGE / "app" / "dashboard.html").read_bytes()
+    assert proc.call("POST", "/dashboard")[0] == 405
+
+
+def test_yank_and_freeze_survive_kill(proc):
+    release = {"ecosystem": "crane", "package": "x", "version": "1", "day": 0}
+    yank = {**release, "version": "01-0"}
+    freeze = {"deployment_id": "d1", "from": 0, "until": 3, "day": 0}
+    assert proc.call("POST", "/releases", FEED, release, "r")[0] == 201
+    for _ in range(2):
+        assert proc.call("POST", "/yanks", FEED, yank, "y") == (200, {"yank": release})
+        assert proc.call("POST", "/freezes", "team-t1", freeze, "f") == (201, {"freeze": freeze})
+        proc.kill()
+        proc.start()
+    status, reply = proc.call("POST", "/yanks", FEED, release, "y2")
+    assert (status, reply["error"]["code"]) == (409, "already_yanked")
