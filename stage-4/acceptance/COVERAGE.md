@@ -115,6 +115,10 @@ import also floors late scans (L594 names only the stage-3 document).
 | D47 amendment semantics; likelihood not amendable | S4X test_amend_severity_keeps_ranges_and_ranges_keep_severity, test_amendment_repeating_values_still_sets_amended_day, test_amendment_body_422[likelihood] |
 | D48 acceptances by pair | S4A test_acceptance_covers_a_later_exposure_of_the_pair, test_highest_covering_until |
 | D49 planner seam (withdrawn omitted, current values, accepted flag) | S4X test_withdrawn_advisory_not_planned, test_amended_ranges_drive_plans; S4A plan tests |
+| D50 planner seam: team_id, last_scan_day, recent_attempts (reference kept across replay) | S4T test_plans_after_import_equal_plans_without, test_plans_after_restart_equal_plans_without [restart]; every S4R plan against rules 3/4; S4W default < starting |
+| D51 a late scan's reply shows the deployment now | S4L test_late_scan_reply_is_the_deployment_record |
+| D52 stage-4 import keeps the 14-day window; earlier documents set a floor | S4T test_stage4_round_trip_answers_everything (day-0 late scan after import), test_stage3_import_floor_for_scans_and_known |
+| D53 same-day close then reopen is a new exposure | S4X test_same_day_close_and_reopen_is_a_new_exposure |
 
 # Stage 3 acceptance — ledger coverage (carried)
 

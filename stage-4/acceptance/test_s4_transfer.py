@@ -231,3 +231,46 @@ def test_stage4_import_durable(w, needs_restart):                        # L595,
     assert import_(content=raw.content).status_code == 204
     h.restart_service()
     b.compare_all(ecos=("plain", "heron"))
+
+
+# --- D50: what earlier plans attempted survives import and restart -------------------------
+
+def attempts_story(w):
+    """Three teams' deployments with closable exposures, plans on days 1-2 that nobody
+    carries out (L575), and a late scan of a planned deployment that changes nothing now."""
+    b = S4(w)
+    for v in ("1.0.0", "1.1.0", "2.0.0", "3.0.0"):
+        b.rel("libz", v)
+        b.rel("zlib", v)
+    b.adv("A1", ranges=R12, severity=95, day=0)
+    b.adv("Z1", "zlib", ranges=[{"introduced": None, "fixed": "3.0.0"}], severity=60, day=0)
+    for dep in ("d1", "d2", "d3", "d10"):
+        b.scan(dep, {"libz": "1.0.0", "zlib": "1.1.0"}, 0)
+    b.plan(1, 2)
+    b.plan(2, 2)
+    b.scan("d3", {"libz": "1.0.0", "zlib": "1.1.0"}, 1)      # late, same packages
+    return b
+
+
+def next_plans(w, start, days=3, slots=2):
+    return [ok(w.plan(d, slots), 201)["plan"] for d in range(start, start + days)]
+
+
+def test_plans_after_import_equal_plans_without(w):                      # D50, L595, L592
+    attempts_story(w)
+    raw = export()
+    want = next_plans(w, 3)
+    ok(h.reset(h.STANDARD), 204)
+    assert import_(content=raw.content).status_code == 204
+    assert next_plans(w, 3) == want, "D50: recent attempts must be restored by the import"
+
+
+@pytest.mark.restart
+def test_plans_after_restart_equal_plans_without(w, needs_restart):      # D50, L029
+    attempts_story(w)
+    raw = export()
+    want = next_plans(w, 3)
+    ok(h.reset(h.STANDARD), 204)
+    assert import_(content=raw.content).status_code == 204
+    h.restart_service()
+    assert next_plans(w, 3) == want, "D50: recent attempts must survive a restart"
