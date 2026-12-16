@@ -1,5 +1,9 @@
 # Stage 3 planner measurements
 
+The results below describe the integrated policy at `6a67ce5` and its
+predecessors. [The follow-up experiment](POLICY_TRIAL.md) compares the
+new candidate with that integrated default on untouched seeds.
+
 The default reduced total loss on all 60 generated quarters below. Each row
 compares policies on the same events. Change is the percentage change in
 loss relative to the starting policy. The mean row compares mean losses.

@@ -376,7 +376,7 @@ def improved_policy(day, slots, deployments, advisories, exposures, releases, re
         value = best[0] * priority[deployment_id]
         ranked.append((-value, deployment_id, package, best[1]))
     if has_dependencies(requires):
-        return allocate_sets(ranked, deployments, advisories, pairs,
+        return allocate_sets(day, ranked, deployments, advisories, pairs,
                              _Plan(slots, releases, requires))
     return allocate(slots, ranked)
 
@@ -663,7 +663,7 @@ def walk(ranked, deployments, advisories, plan):
             enqueue(did)
 
 
-def allocate_sets(ranked, deployments, advisories, pairs, plan):
+def allocate_sets(day, ranked, deployments, advisories, pairs, plan):
     """Try the best risk-reducing target first, then any compatible closer.
 
     One pass is sufficient for rule 4. A later extension of a declined
@@ -678,6 +678,11 @@ def allocate_sets(ranked, deployments, advisories, pairs, plan):
     def order(group):
         first = min(group)
         gain = sum(min(0, row[0]) for row in group) if AGGREGATE else first[0]
+        # A plain fix always consumes another slot. A shared version
+        # can clear a backlog on several deployments in a later window.
+        # Discount its aggregated gain when comparing these two demands.
+        if first[2][0] != "plain":
+            gain //= 2
         return gain or first[0], first
 
     def closers(did, p, current, preferred):
@@ -697,4 +702,42 @@ def allocate_sets(ranked, deployments, advisories, pairs, plan):
             bundle = search.bundle(p, closers(did, p, search.current[p], target))
             if bundle:
                 plan.add(did, bundle)
+    extend_shared(day, deployments, advisories, plan)
     return plan.output
+
+
+def extend_shared(day, deployments, advisories, plan):
+    """Use already-paid versions only if they introduce no open advisory.
+
+    Additional moves do not spend slots. A closing extension afterwards
+    would also have been feasible at the end of allocate_sets' first pass,
+    by including the same free moves on that deployment.
+    """
+    if not plan.shared:
+        return
+    by_package = {}
+    for a in advisories.values():
+        by_package.setdefault(a["package"], []).append(a["ranges"])
+    clean = {}
+    for p, targets in plan.shared.items():
+        ranges = by_package.get(p, ())
+        eligible = [v for v in sorted(targets, reverse=True)
+                    if not any(inside(v, rs) for rs in ranges)]
+        if eligible:
+            clean[p] = eligible
+    for did, deployment in sorted(deployments.items()):
+        if deployment.get("frozen") or day % 7 not in deployment["windows"]:
+            continue
+        moved = plan.moves.get(did, {})
+        for p, current in sorted(deployment["packages"].items()):
+            if p in moved or p not in clean or current >= clean[p][0]:
+                continue
+            search = _Search(plan, did, deployment)
+            for v in clean[p]:
+                if v <= current:
+                    break
+                if all(holds(v, bounds) for _, bounds in search.incoming.get(p, ())) and all(
+                        holds(search.current.get(q), bounds)
+                        for q, bounds in plan.requires.get(p, {}).get(v, ())):
+                    plan.add(did, {p: v})
+                    break
