@@ -116,3 +116,10 @@ Owner: lead. Later entries may be added by any seat via the lead.
   upgrade yet, it takes the oldest non-yanked released version newer than the running one,
   outside every range of the advisory, whose addition keeps the plan within `slots` slots
   (a version that joins an existing slot always fits); if none, it passes the exposure over.
+- **D28 — default policy revision (specialist 4aee76a).** The improved policy's ranking counts
+  a missed window as 5% more risk per extra day and gives later days 25% of the advisory's
+  exploit likelihood. Adopted after measurement on fresh generated seeds 201-220: mean loss
+  21,053,171 against 21,490,693 for the accepted ranking (−2.04%) and 58,557,361 for the
+  starting policy (−64.05%), lower on 19 of 20 seeds (seed 219 is 0.49% higher). Rules 3 and
+  4 (in slots), freezes and yanks are unchanged and audited. The starting policy is untouched.
+  Adoption is conditional on the verifier's ACCEPT and a re-gate of the planner-dependent checks.
