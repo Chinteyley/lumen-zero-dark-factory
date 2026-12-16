@@ -71,6 +71,7 @@ class Model:  # pylint: disable=too-many-instance-attributes
         self.revisions = {}
         self.accepted = {}
         self.withdrawn = {}
+        self.attempts = {}
         self.advs: dict[str, dict] = {}
         self.by_package: dict[tuple, list] = {}
         self.open: dict[str, dict] = {d: {} for d in self.deps}
@@ -214,8 +215,14 @@ class Model:  # pylint: disable=too-many-instance-attributes
 
     def plan(self, day, slots):
         deployments = {did: {"criticality": d["criticality"], "windows": frozenset(d["windows"]),
+                             "team_id": d["team_id"], "last_scan_day": d["last_scan_day"],
+                             "recent_attempts": {},
                              "frozen": any(lo <= day <= hi for lo, hi in self.freezes.get(did, ())),
                              "packages": dict(d["packages"])} for did, d in self.deps.items()}
+        self.attempts = {when: rows for when, rows in self.attempts.items() if when >= day - 2}
+        for when in (day - 2, day - 1):
+            for did, p, before in self.attempts.get(when, ()):
+                deployments[did]["recent_attempts"][p] = when, before
         exposures = [{"deployment_id": did, "advisory_id": aid,
                       "accepted": self.until(did, aid) is not None, **e}
                      for did, held in sorted(self.open.items())
@@ -226,6 +233,7 @@ class Model:  # pylint: disable=too-many-instance-attributes
         took = time.perf_counter() - started
         self.plan_seconds += took
         self.slowest = max(self.slowest, took)
+        self.attempts[day] = [(d, p, deployments[d]["packages"][p]) for d, p, _ in upgrades]
         return [{"deployment_id": d, **named(p), "version": self.spelling[p, v]}
                 for d, p, v in upgrades]
 

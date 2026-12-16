@@ -134,10 +134,15 @@ class Experiment(model_loss.Model):
                                            planner._Plan(slots, self.releases, self.requires))
         else:
             result = planner.allocate(slots, ranked)
-        if self.variant == "control":
-            actual = super().choose(day, slots, deployments, exposures)
+        if self.variant in ("control", "retry"):
+            inputs = deployments
+            if self.variant == "control":
+                inputs = {d: {k: v for k, v in dep.items()
+                              if k not in ("team_id", "last_scan_day", "recent_attempts")}
+                          for d, dep in deployments.items()}
+            actual = super().choose(day, slots, inputs, exposures)
             if result != actual:
-                raise AssertionError(f"Control differs from default on day {day}")
+                raise AssertionError(f"{self.variant} differs from default on day {day}")
         for did, p, _ in result:
             self.planned[did, p] = day, deployments[did]["packages"][p]
         return result

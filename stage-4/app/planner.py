@@ -7,6 +7,9 @@ A pure function over plain data, called by the service core under its state lock
 
 deployments: {deployment_id: {"criticality": int, "windows": frozenset[int],
                               "frozen": bool, "packages": {package: version_key}}}   values in force on `day`
+             Optional per deployment: team_id, last_scan_day and recent_attempts.
+             The latter maps each package to (latest attempt day in the previous
+             two days, version running just before that plan as known then).
 advisories:  {advisory_id: {"package": (ecosystem, name), "ranges": [(intro or None, fixed or None), ...],
                             "severity": int, "likelihood": int, "published_day": int,
                             "exploited_day": int or None}}
@@ -281,6 +284,34 @@ class _PackageView:  # pylint: disable=too-few-public-methods
         return right if self.fresh_sum[right] <= self.fresh_sum[left] else left
 
 
+def retry_discounts(day, deployments):
+    """Estimate which attempts may still be pending, using only reported data.
+
+    A missing scan could mean either failure or a late report. Give unchanged
+    attempts half credit for two days. If no targeted package changed on a
+    team with at least two deployments in yesterday's plan, give the entire
+    team one-tenth credit today instead. These are ranking hints only.
+    """
+    retries, targeted, changed = set(), {}, set()
+    for did, dep in deployments.items():
+        team = dep.get("team_id")
+        if team is None or "last_scan_day" not in dep:
+            continue
+        last = dep["last_scan_day"]
+        for package, (when, before) in dep.get("recent_attempts", {}).items():
+            if not day - 2 <= when < day:
+                continue
+            unchanged = dep["packages"].get(package) == before
+            if when == day - 1:
+                targeted.setdefault(team, set()).add(did)
+                if not unchanged:
+                    changed.add(team)
+            if unchanged and last is not None and last <= when:
+                retries.add((did, package))
+    stalled = {team for team, ids in targeted.items() if len(ids) >= 2 and team not in changed}
+    return retries, stalled
+
+
 def improved_policy(day, slots, deployments, advisories, exposures, releases, requires=None) -> list:  # pylint: disable=too-many-locals,too-many-branches,too-many-statements
     """Upgrade by total risk removed. Each windowed deployment+package with an open exposure that
     a newer release closes is a candidate. Its target is the newer release that removes the most
@@ -325,6 +356,7 @@ def improved_policy(day, slots, deployments, advisories, exposures, releases, re
             if GAP_POWER:
                 priority[deployment_id] *= gap ** GAP_POWER
 
+    retries, stalled = retry_discounts(day, deployments)
     views: dict = {}
     open_credit: dict = {}     # (advisory id, fix_by) -> credit of an open exposure
     ranked = []
@@ -382,6 +414,10 @@ def improved_policy(day, slots, deployments, advisories, exposures, releases, re
         if best is None:
             continue
         value = best[0] * priority[deployment_id]
+        if deployment.get("team_id") in stalled:
+            value //= 10
+        elif (deployment_id, package) in retries:
+            value //= 2
         ranked.append((-value, deployment_id, package, best[1]))
     if has_dependencies(requires):
         return allocate_sets(day, ranked, deployments, advisories, pairs,
