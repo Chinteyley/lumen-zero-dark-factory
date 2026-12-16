@@ -185,3 +185,10 @@ Owner: lead. Later entries may be added by any seat via the lead.
   from (L452). A refused request stored with a higher day does not raise it.
 - **D39 — `as_of` digits.** As `limit` under D14, leading zeros are accepted: `as_of=013`
   means day 13.
+- **D40 — gate REJECT of 6a67ce5: response latency on kept-alive connections.** The verifier's
+  container gate found every keep-alive request taking about 44 ms: headers and body went out
+  as two small writes, and without `TCP_NODELAY` Nagle's algorithm held the body until the
+  client's delayed ACK. Every other gate check passed (clean build, harness isolated
+  "claimed stage: 3", 738 container tests, world_3 on processes). Fix: set `TCP_NODELAY` on
+  each accepted socket in `stage-3/app/server.py` (S3-F). `stage-1/` and `stage-2/` keep
+  the same pattern; they are final and stay unchanged.
