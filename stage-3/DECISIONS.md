@@ -169,12 +169,19 @@ Owner: lead. Later entries may be added by any seat via the lead.
   over every release, yanked ones included, `package` being `(ecosystem, name)`. The core
   also re-checks the new rule 3 clauses before publishing a plan (defect guard, as
   `check_rule_3`).
-- **D37 — Stage 3 starting policy walk and set tie-break.** A walk goes through the whole
-  ranked list (as in stage 2, "the walk goes on to the end of the list"), adding each upgrade
-  rule 3 allows; when the walk added at least one upgrade, the list is rebuilt and walked
-  again from the top. Only a walk that adds nothing goes to the set step (L474). Among sets of
-  the fewest upgrades that close the first such exposure, the one found first is taken: the
-  exposure's package versions oldest first, then at each step the lexicographically first
-  package whose requirement is broken, its versions oldest first (specialist proposal,
-  deterministic and independent of release insertion order). The starting policy is only the
-  baseline for measurement; the graded reference loss is the judges' own.
+- **D37 — Stage 3 starting policy walk and set tie-break.** A walk takes the ranked list in
+  order; as soon as it adds an upgrade (which rule 3 allows), the list is rebuilt and the walk
+  starts again from the top ("When a walk adds an upgrade, walk the list again"). Only a walk
+  that reaches the end adding nothing goes to the set step (L474). Among sets of the fewest
+  upgrades that close the first such exposure, the one found first is taken: the exposure's
+  package versions oldest first, then at each step the lexicographically first package whose
+  requirement is broken, its versions oldest first. Reason: this is what the specialist built
+  and the verifier's independent reference confirmed; the "finish the walk, then re-walk"
+  reading gives the same plan in 62,975 of 63,000 fuzzed cases (22 differ, 3 are ties between
+  equally small sets). The starting policy is only the baseline for measurement; the graded
+  reference loss is the judges' own.
+- **D38 — import floor.** "The highest `day` the document records" (D34) is the highest
+  accepted day of the imported stage-1 or stage-2 document, the day the quarter continues
+  from (L452). A refused request stored with a higher day does not raise it.
+- **D39 — `as_of` digits.** As `limit` under D14, leading zeros are accepted: `as_of=013`
+  means day 13.
