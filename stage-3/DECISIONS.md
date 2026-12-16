@@ -192,3 +192,15 @@ Owner: lead. Later entries may be added by any seat via the lead.
   "claimed stage: 3", 738 container tests, world_3 on processes). Fix: set `TCP_NODELAY` on
   each accepted socket in `stage-3/app/server.py` (S3-F). `stage-1/` and `stage-2/` keep
   the same pattern; they are final and stay unchanged.
+- **D41 — default policy revision S3-E (specialist f841197).** Adopted. In the
+  dependency-aware ranking the shared-slot gain is halved. After the plan is built,
+  deployments in window and not frozen may also move to a shared clean version the plan
+  already pays for: newer than the running version, outside every advisory range, never
+  yanked, no new slot, and every requirement of and on the moved package holding. This can
+  upgrade deployments that are not exposed, which rule 3 allows.
+
+  Evidence for adopting it: −3.63% mean model loss on 60 held-out quarters (seeds 401-420,
+  all three profile means lower, 14/20 wins per profile), and −0.80% over HTTP on the
+  verifier's 9 quarters (seeds 1-3, 6 lower, 3 higher, worst +4.90%). The verifier found no
+  rule failures in 126,000 fuzzed plans and an extension worst case of 0.204 s. The starting
+  policy is unchanged.
