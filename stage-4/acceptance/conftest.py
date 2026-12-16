@@ -1,4 +1,4 @@
-"""Fixtures for the Stage 3 acceptance suite (stage 1 and 2 tests carried). Run with BASE_URL pointing at the service."""
+"""Fixtures for the Stage 4 acceptance suite (stage 1-3 tests carried). Run with BASE_URL pointing at the service."""
 from __future__ import annotations
 
 import os

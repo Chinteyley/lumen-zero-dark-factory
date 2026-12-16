@@ -37,8 +37,15 @@ def import_(doc=None, content=None):
 
 
 def with_via(rows):
-    """Exposure rows as stage 3 shows them when nothing requires anything (L451)."""
-    return [{**r, "via": [r["package"]]} for r in rows]
+    """Exposure rows as stage 3 shows them when nothing requires anything (L451), with the
+    stage-4 `accepted_until` (L566, L591: an earlier stage has no acceptances)."""
+    return [{"accepted_until": None, **r, "via": [r["package"]]} for r in rows]
+
+
+def revised(advisory_reply):
+    """An earlier stage's advisory record as stage 4 shows it (L511, L512, L591)."""
+    return {"advisory": {"amended_day": None, "withdrawn_day": None,
+                         **advisory_reply["advisory"]}}
 
 
 # --- a stage-2 export ---------------------------------------------------------------------
@@ -120,6 +127,7 @@ def check_stage2_import(w, replays, before, floor=6):
     want = copy.deepcopy(before)
     want["exposures"] = with_via(want["exposures"])
     want["team1"] = with_via(want["team1"])
+    want["advisories"] = [revised(a) for a in want["advisories"]]
     assert got == want, "L452: the quarter continues from the stage-2 state"
     callers = {h.FEED: w.feed, h.SCANNER: w.scanner, h.OPS: w.ops}
     for token, path, body, key, first in replays:                      # L453

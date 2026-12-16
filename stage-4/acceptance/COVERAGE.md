@@ -1,4 +1,122 @@
-# Stage 3 acceptance — ledger coverage
+# Stage 4 acceptance — ledger coverage
+
+Black-box tests written from `stage-4/LEDGER.md` (L500-L595) and `stage-4/DECISIONS.md`
+(D42-D49), not from the sample checks or the code. The stage 1-3 suites are carried forward
+(their coverage tables follow) with these stage-4 changes to their expectations, each marked
+`# S4:` in the code: every exposure row carries `"accepted_until": null` (L566; `model.py`
+adds it), every advisory record `"amended_day": null, "withdrawn_day": null` (L511, L512; also
+added in the stage-1/2/3 import comparisons, L591), and `test_contract.py::test_order_stale_before_state`
+now expects a scan 1 day back to pass the time check and fail `unknown_release` (L540).
+
+`model4.py` is an independent stage-4 model. It keeps only the log of accepted requests (D46)
+and answers every read by replaying it: the `known` cut in acceptance order (L552), moments
+ordered by (day, acceptance order) (L530), scans, amendments, publication and withdrawal by
+moment (L531-L535), fix-by from the severity of the day read (L536), `exploited` from the
+advisory's exploited_day as known (L525), acceptances by pair (L565, D48). Plans are checked by
+the stage-3 rule checker on a view of the present with accepted exposures out of rule 4 (L568).
+`s4.py` drives the service and the model together; `S4.compare_all` compares exposures (ops,
+each team, each ecosystem), summary, deployments and advisories now, for every `as_of`, and for
+every (known, as_of).
+
+Stage 4 files: `S4X` = test_s4_revisions.py, `S4L` = test_s4_late_scans.py,
+`S4K` = test_s4_known.py, `S4A` = test_s4_acceptances.py, `S4T` = test_s4_transfer.py,
+`S4R` = test_s4_random.py (`S4_RANDOM_SEEDS`, default 6 seeds x 24 days, full as_of and
+6+1 known days), `S4W` = test_s4_world4.py (the judges' simulator `world_4` over HTTP: play +
+`audit(days="all")` incl. every kept (known, as_of), for each profile `standard`, `shared`,
+`staggered`, `interrupted`; `WORLD_SEEDS`, `ACCEPT_WORLD=0` skips). `[stage3]` needs STAGE3_URL
+(run.sh builds and starts `<repo>/stage-3` unless `ACCEPT_STAGE3=0`); `[compare]` needs
+STARTING_URL (`ACCEPT_COMPARE=1`); `[starting]` needs `DOCKER_ENV=PLANNER_POLICY=starting`;
+`[restart]` needs RESTART_CMD (run.sh).
+
+## Stage 4 lines
+
+| Line | Tests |
+|---|---|
+| L500 amendment endpoint | S4X test_amendment_both_fields_record, test_amend_severity_keeps_ranges_and_ranges_keep_severity |
+| L501 day + at least one of ranges/severity; other fields 422 | S4X test_amendment_body_422 (neither, likelihood, advisory_id, package, extra), test_amendment_malformed_422 |
+| L502 ranges/severity as §7 in the advisory's ecosystem | S4X test_amendment_body_422 (0/11 ranges, bad bounds, order, types, severity range/types), test_amendment_ten_ranges_ok, test_amendment_ranges_in_the_advisory_ecosystem (wren, heron, crane order and same-version) |
+| L503 new values from then on; unnamed field kept | S4X test_amend_severity_keeps_ranges_and_ranges_keep_severity, test_amend_narrows_closes_and_widens_opens; S4R |
+| L504 withdrawal endpoint, day only | S4X test_withdrawal_record_and_get, test_withdrawal_body_422 |
+| L505 withdrawn exposes nothing | S4X test_withdrawal_closes_and_opens_nothing, test_withdrawn_advisory_not_planned; S4L test_late_scan_after_withdrawal_opens_nothing; S4A test_acceptance_withdrawn_not_exposed |
+| L506 Idempotency-Key | S4X test_revision_key_required, test_amendment_replay_and_reuse, test_withdrawal_replay_and_refusal_replay |
+| L507 409 withdrawn for amend/withdraw/flag | S4X test_withdrawn_refuses_amend_withdraw_flag, test_flagged_then_withdrawn_refuses_flag_as_withdrawn |
+| L508 404 path id, 403 non-feed, 401, order | S4X test_revision_callers, test_revision_check_order |
+| L509 stale_time; a 200 raises the day | S4X test_revisions_raise_highest_day, test_stale_before_withdrawn; S4L test_other_requests_keep_stale_time[amendment, withdrawal] |
+| L510 record shows current ranges/severity | S4X test_amendment_both_fields_record, test_amendment_keeps_ranges_as_written, test_flag_reply_carries_revision_days; S4.compare_now (every advisory, S4R) |
+| L511 amended_day (last amendment or null) | S4X test_created_record_carries_null_revision_days, test_amended_day_is_the_last_amendment, test_amendment_repeating_values_still_sets_amended_day; carried test_domain / test_s2_ecosystems records |
+| L512 withdrawn_day | S4X test_withdrawal_record_and_get, test_created_record_carries_null_revision_days |
+| L513 / D43 withdrawn advisory still readable | S4X test_withdrawal_record_and_get, test_withdrawn_refuses_amend_withdraw_flag |
+| L520 since 0..day | S4X test_flag_since_sets_exploited_day, test_flag_since_bounds_ok |
+| L521 anything else 422 | S4X test_flag_since_invalid_422 (-1, > day, float, string, bool, null, list, object), test_flag_other_field_422 |
+| L522 since < published_day 409 before_publication | S4X test_flag_since_before_publication_409 |
+| L523 exploited_day = since or day | S4X test_flag_since_sets_exploited_day, test_flag_without_since_uses_day, test_flag_since_equals_day_as_before |
+| L524 / D44 refusal order | S4X test_flag_refusal_order, test_flagged_then_withdrawn_refuses_flag_as_withdrawn, test_flag_since_replay |
+| L525 late flag makes earlier days exploited, raises their risk | S4X test_late_flag_rewrites_the_past, test_flag_on_unpublished_window_since_publication_day; S4K test_known_hides_a_late_flag; S4R; S4W |
+| L530 moments: day, then acceptance order | S4L test_same_day_late_scan_wins_by_acceptance_order; S4X test_severity_amendment_same_day_uses_end_of_day |
+| L531 runs its last scan up to the moment | S4L test_late_scan_between_two_scans, test_late_scan_keeps_present_packages |
+| L532 ranges/severity of the last amendment up to the moment | S4L test_late_scan_into_an_amended_past; S4X test_severity_amendment_moves_fix_by_by_day_read |
+| L533 nothing before publication or after withdrawal | S4L test_late_scan_before_publication_opens_at_publication, test_late_scan_after_withdrawal_opens_nothing; S4X test_withdrawal_same_day_as_publication |
+| L534 exposure from the moment rule 2 holds to the moment it stops | S4X test_amend_narrows_closes_and_widens_opens; S4L test_late_scan_splits_an_exposure |
+| L535 opened_day = first moment's day; same-day stop+start is new; same-day start+stop never shows | S4X test_same_day_close_and_reopen_is_a_new_exposure, test_same_day_open_and_close_never_shows; S4L test_late_scan_opens_earlier |
+| L536 fix_by from severity of the day read (L009 superseded) | S4X test_severity_amendment_moves_fix_by_by_day_read, test_severity_amendment_same_day_uses_end_of_day; S4L test_late_scan_risk_and_overdue_in_the_past; S4A test_overdue_and_weight_after_amended_severity_and_acceptance |
+| L537 open = holds now | S4L test_late_scan_keeps_the_present_and_plans; S4A test_acceptance_needs_an_exposure_open_now |
+| L538 the past as known now, no stale cache | S4X test_late_flag_rewrites_the_past; S4L every test's compare_all after late scans; S4L test_late_scan_history_survives_restart [restart] |
+| L539 version/via of a past day follow the late scan | S4L test_late_scan_changes_version_and_via_of_past_days |
+| L540 scan up to 14 back; 15 → stale_time | S4L test_scan_window_fourteen_days, test_scan_window_at_start, test_window_counts_from_accepted_days_only |
+| L541 every other request keeps §3 | S4L test_other_requests_keep_stale_time (release, advisory, amendment, withdrawal, flag, flag-since, change, freeze, yank, token, plan, acceptance) |
+| L542 lower-day scan changes only until the later scan | S4L test_late_scan_keeps_present_packages, test_late_scan_between_two_scans, test_late_scan_reply_is_the_deployment_record |
+| L543 last_scan_day = highest scan day (≤ as_of) | S4L test_late_scan_keeps_present_packages, test_first_scan_arrives_late |
+| L544 late scan does not move the clock; release check | S4L test_late_scan_does_not_move_the_clock, test_late_scan_release_check |
+| L545 late scan opens earlier / closes earlier / splits | S4L test_late_scan_opens_earlier, test_late_scan_closes_earlier, test_late_scan_splits_an_exposure; S4R |
+| L550 known with as_of on /exposures and /summary | S4K test_known_syntax (good), test_known_with_paging_and_filters, test_known_callers |
+| L551 / D45 known syntax, after as_of | S4K test_known_syntax (no as_of, < as_of, > highest, empty, signs, non-digit, non-ASCII, repeated, huge; leading zeros ok) |
+| L552 / D46 the cut in acceptance order | S4K test_known_hides_a_late_scan_accepted_after_the_cut, test_late_scan_before_any_later_day_is_known_that_day, test_refusals_and_replays_do_not_cut, test_known_hides_a_late_flag; S4R; S4W |
+| L553 summary day = as_of, everything as known then | S4K test_known_hides_a_late_scan_accepted_after_the_cut, test_known_and_acceptances |
+| L554 known = highest equals as_of alone | S4K test_known_equal_highest_same_as_as_of |
+| L555 known on /deployments/{id} 422 | S4K test_known_not_on_deployments |
+| L556 known answers fixed for good, across restarts and export/import | S4K test_known_answers_fixed_after_later_requests, test_known_survives_restart [restart]; S4T test_stage4_round_trip_answers_everything; S4W audit of kept reads |
+| L560 POST /acceptances 201 record | S4A test_acceptance_created, test_acceptance_until_equal_day |
+| L561 until ≥ day; ids; unnamed fields | S4A test_acceptance_body_422, test_acceptance_malformed_422 |
+| L562 unknown / other team's deployment 404 | S4A test_acceptance_unknown_deployment, test_acceptance_by_own_team |
+| L563 no open exposure (incl. unknown advisory) 409 not_exposed | S4A test_acceptance_not_exposed, test_acceptance_needs_an_exposure_open_now, test_acceptance_withdrawn_not_exposed |
+| L564 idempotent; stale_time | S4A test_acceptance_idempotency, test_acceptance_check_order; S4L test_other_requests_keep_stale_time[acceptance] |
+| L565 accepted on from..until, by pair | S4A test_accepted_until_overdue_and_weight, test_acceptance_covers_a_later_exposure_of_the_pair, test_acceptance_after_a_late_scan_opened_earlier |
+| L566 accepted_until = highest covering until or null | S4A test_highest_covering_until, test_shorter_acceptance_alone; S4K test_known_and_acceptances; carried rows |
+| L567 accepted: not overdue, weight 0, still counted open/exploited | S4A test_accepted_until_overdue_and_weight, test_overdue_and_weight_after_amended_severity_and_acceptance |
+| L568 rule 4 skips exposures accepted on the plan's day | S4A test_rule_4_skips_accepted, test_rule_4_still_counts_unaccepted, test_accepted_on_plan_day_only; every S4R plan |
+| L569 loss weighs accepted 0 | S4W (world_4 loss), [compare] test_world4_default_beats_starting |
+| L570 / D48 several acceptances of a pair | S4A test_highest_covering_until |
+| L575 failed upgrade: nothing changes, planned again | S4A test_failed_upgrade_changes_nothing_and_is_planned_again; S4R (30% of planned upgrades never scanned); S4W |
+| L580 starting policy leaves accepted off | S4A test_starting_policy_leaves_accepted_off, test_starting_policy_plans_the_rest [starting] |
+| L581 default beats starting on world_4, every plan within 1 s | S4W test_world4_play_and_audit (slowest < 1 s), test_world4_default_beats_starting [compare]; harness `--stage 4` at the gate |
+| L582 world_4 audit passes on every profile | S4W test_world4_play_and_audit (4 profiles), test_world4_has_the_four_profiles |
+| L590 stage-3 document accepted (stage-1/2 still) | S4T test_stage3_export_imports [stage3]; carried S3T/S2 transfer tests |
+| L591 never amended/withdrawn, no acceptances | S4T test_stage3_export_imports |
+| L592 the quarter continues | S4T test_stage3_export_imports (every as_of of the stage-3 history), test_stage3_import_then_stage4_requests |
+| L593 earlier responses repeated exactly | S4T test_stage3_export_imports (stored stage-3 bodies, no stage-4 fields) |
+| L594 scan before the document's highest day 409; known ≥ it else 422 | S4T test_stage3_import_floor_for_scans_and_known |
+| L595 stage-4 round trip answers every as_of / known | S4T test_stage4_round_trip_answers_everything, test_stage4_mangled_export_422, test_stage4_import_durable [restart] |
+
+Superseded or restated lines: L009 → L536 (S4X severity tests); L032 → L540/L541 (S4L);
+L002/L131-L133 → L530-L535; L137/L435 → L525; L138/L436/L160 → L567; L441 → L543;
+L470-L475 → L580; L451-L454 → L590-L594. Not tested: a late scan naming a version released
+after the scan's day (the spec does not say; the suite avoids it), and whether a stage-1/2
+import also floors late scans (L594 names only the stage-3 document).
+
+## Stage 4 decisions
+
+| Decision | Tests |
+|---|---|
+| D42 check order (amend/withdraw, acceptances, since) | S4X test_revision_check_order, test_stale_before_withdrawn, test_amendment_replay_and_reuse (body before key); S4A test_acceptance_check_order, test_acceptance_unknown_deployment; S4X test_flag_refusal_order |
+| D43 withdrawn stays readable | S4X test_withdrawal_record_and_get |
+| D44 flag refusal order | S4X test_flag_refusal_order, test_flagged_then_withdrawn_refuses_flag_as_withdrawn |
+| D45 known syntax and scope | S4K test_known_syntax, test_known_not_on_deployments; S4T test_stage3_import_floor_for_scans_and_known |
+| D46 accepted = 200/201; replays and refusals do not cut | S4K test_refusals_and_replays_do_not_cut |
+| D47 amendment semantics; likelihood not amendable | S4X test_amend_severity_keeps_ranges_and_ranges_keep_severity, test_amendment_repeating_values_still_sets_amended_day, test_amendment_body_422[likelihood] |
+| D48 acceptances by pair | S4A test_acceptance_covers_a_later_exposure_of_the_pair, test_highest_covering_until |
+| D49 planner seam (withdrawn omitted, current values, accepted flag) | S4X test_withdrawn_advisory_not_planned, test_amended_ranges_drive_plans; S4A plan tests |
+
+# Stage 3 acceptance — ledger coverage (carried)
 
 Black-box tests written from `stage-3/LEDGER.md` (L400-L477) and `stage-3/DECISIONS.md`
 (D30-D41), not from the sample checks or the code. The stage-1 and stage-2 suites are carried

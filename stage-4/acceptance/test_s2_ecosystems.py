@@ -48,7 +48,8 @@ def test_records_carry_ecosystem_beside_package(w):                 # L205, D18
     rng = [{"introduced": None, "fixed": "2.0"}]
     want = {"advisory": {"advisory_id": "A1", "ecosystem": "heron", "package": "libz",
                          "ranges": rng, "severity": 95, "likelihood": 10,
-                         "published_day": 0, "exploited_day": None}}
+                         "published_day": 0, "exploited_day": None,
+                         "amended_day": None, "withdrawn_day": None}}  # S4: L511, L512
     assert ok(w.advise("A1", ranges=rng, severity=95, likelihood=10, eco="heron"), 201) == want
     assert ok(w.ops.get("/advisories/A1")) == want
     flagged = ok(w.flag("A1", 1))["advisory"]
@@ -59,7 +60,8 @@ def test_records_carry_ecosystem_beside_package(w):                 # L205, D18
     ex = w.exposures()
     assert ex == [{"deployment_id": "d3", "advisory_id": "A1", "ecosystem": "heron",
                    "package": "libz", "version": "1.9", "opened_day": 1, "fix_by": 8,
-                   "exploited": True, "overdue": False, "via": ["libz"]}]  # S3: L411
+                   "exploited": True, "overdue": False, "via": ["libz"],
+                   "accepted_until": None}]  # S3: L411, S4: L566
     assert ok(w.t1.get("/exposures"))["exposures"] == ex
     p = ok(w.plan(1, 3), 201)["plan"]
     assert p == {"day": 1, "slots": 3, "upgrades": [

@@ -143,6 +143,11 @@ def plainify(obj):
             out[k] = plainify(v)
         if "advisory_id" in obj and "opened_day" in obj and "via" not in obj:
             out["via"] = [obj["package"]]
+        if "advisory_id" in obj and "opened_day" in obj:      # S4 L566, L591
+            out.setdefault("accepted_until", None)
+        if "advisory_id" in obj and "published_day" in obj:   # S4 L511, L512, L591
+            out.setdefault("amended_day", None)
+            out.setdefault("withdrawn_day", None)
         return out
     return obj
 

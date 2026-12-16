@@ -1,6 +1,6 @@
-"""Shared helpers for the Stage 3 acceptance suite (black-box, plain HTTP).
+"""Shared helpers for the Stage 4 acceptance suite (black-box, plain HTTP).
 
-Written from stage-3/LEDGER.md and stage-3/DECISIONS.md only. The service is reached at
+Written from stage-4/LEDGER.md and stage-4/DECISIONS.md only. The service is reached at
 BASE_URL (default http://127.0.0.1:8080).
 """
 from __future__ import annotations
@@ -162,8 +162,29 @@ class World:
         return (caller or self.ops).post("/freezes", {
             "deployment_id": deployment_id, "from": frm, "until": until, "day": day}, **kw)
 
-    def flag(self, advisory_id, day=0, **kw):
-        return self.feed.post(f"/advisories/{advisory_id}/exploited", {"day": day}, **kw)
+    def flag(self, advisory_id, day=0, since=..., **kw):
+        body = {"day": day}
+        if since is not ...:
+            body["since"] = since
+        return self.feed.post(f"/advisories/{advisory_id}/exploited", body, **kw)
+
+    # stage 4 ---------------------------------------------------------------------------
+    def amend(self, advisory_id, day=0, ranges=..., severity=..., caller=None, **kw):
+        body = {"day": day}
+        if ranges is not ...:
+            body["ranges"] = ranges
+        if severity is not ...:
+            body["severity"] = severity
+        return (caller or self.feed).post(f"/advisories/{advisory_id}/amendments", body, **kw)
+
+    def withdraw(self, advisory_id, day=0, caller=None, **kw):
+        return (caller or self.feed).post(f"/advisories/{advisory_id}/withdrawal",
+                                          {"day": day}, **kw)
+
+    def accept(self, deployment_id, advisory_id, until, day=0, caller=None, **kw):
+        return (caller or self.ops).post("/acceptances", {
+            "deployment_id": deployment_id, "advisory_id": advisory_id, "until": until,
+            "day": day}, **kw)
 
     def scan(self, deployment_id, day=0, running=None, **kw):
         running = running or {}
@@ -182,8 +203,13 @@ class World:
         return ok((caller or self.ops).get(f"/deployments/{deployment_id}",
                                            params=params))["deployment"]
 
-    def summary(self, as_of=None):
-        return ok(self.ops.get("/summary", params=None if as_of is None else {"as_of": as_of}))
+    def summary(self, as_of=None, known=None):
+        params = {}
+        if as_of is not None:
+            params["as_of"] = as_of
+        if known is not None:
+            params["known"] = known
+        return ok(self.ops.get("/summary", params=params or None))
 
     def exposures(self, caller=None, **params):
         """Every open exposure visible to `caller`, following `after` pages."""
