@@ -5,7 +5,7 @@ package, so they may bunch into a few packages. Each case calls the policies dir
 slots=1000, checks that the inputs are not mutated, and checks that the improved plan does not
 depend on the order of the exposures.
 
-    python stage-1/tools/stress_planner.py
+    python stage-2/tools/stress_planner.py
 """
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def build_dense(width, seed=11):  # pylint: disable=too-many-locals
     deployments = {f"dep{i:03d}": {"criticality": rng.randint(1, 5),
                                    "windows": frozenset(range(7)), "packages": {}}
                    for i in range(300)}
-    pkgs = [f"pkg{i}" for i in range(10)]
+    pkgs = [("wren", f"pkg{i}") for i in range(10)]
     versions = [(1 + j // 100, j % 100, 0) for j in range(300)]
     releases = {p: list(versions) for p in pkgs}
     advisories = {}
@@ -73,7 +73,7 @@ def build(npkg, nrel=None, nadv=None, ndep=None, pkgs_per_dep=None, nranges=None
     if npkg == "dense":
         return build_dense(nrel)
     rng = random.Random(seed)
-    names = [f"p{i:03}" for i in range(npkg)]
+    names = [("plain" if i % 4 == 0 else "heron", f"p{i:03}") for i in range(npkg)]
     releases = {p: [(1, 0, k) for k in range(nrel)] for p in names}
     advisories = {}
     for i in range(nadv):

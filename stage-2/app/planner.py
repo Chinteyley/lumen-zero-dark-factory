@@ -3,21 +3,21 @@
 A pure function over plain data, called by the service core under its state lock:
 
     make_plan(day, slots, deployments, advisories, exposures, releases)
-        -> [(deployment_id, package, version_tuple), ...]   in plan order
+        -> [(deployment_id, package, version_key), ...]   in plan order
 
 deployments: {deployment_id: {"criticality": int, "windows": frozenset[int],
-                              "packages": {package: (M, m, p)}}}   values in force on `day`
-advisories:  {advisory_id: {"package": str, "ranges": [(intro or None, fixed or None), ...],
+                              "frozen": bool, "packages": {package: version_key}}}   values in force on `day`
+advisories:  {advisory_id: {"package": (ecosystem, name), "ranges": [(intro or None, fixed or None), ...],
                             "severity": int, "likelihood": int, "published_day": int,
                             "exploited_day": int or None}}
 exposures:   the open exposures, [{"deployment_id", "advisory_id", "package", "opened_day",
                                    "fix_by"}, ...]
-releases:    {package: ascending list of version tuples}
+releases:    {package: ascending keys of all non-yanked releases}
 
 Every policy here satisfies rules 3 and 4 of spec §1 on its own:
 - rule 3: only deployments whose windows hold `day % 7`, only packages they run, only released
-  versions newer than the running one, at most `slots` upgrades, one per deployment+package;
-- rule 4: it stops short of `slots` only when no open exposure on a windowed deployment, on a
+  versions newer than the running one, at most `slots` distinct slots, one per deployment+package;
+- rule 4: it stops short of `slots` only when no open exposure on a windowed, unfrozen deployment, on a
   deployment+package not yet upgraded, has a released newer version outside its ranges.
 
 `PLANNER_POLICY=starting` selects the starting policy of spec §14 exactly (the baseline);
@@ -51,7 +51,7 @@ def weight(criticality: int, severity: int, exploited_day, fix_by: int, day: int
     return w
 
 
-def newer(releases, package: str, running) -> list:
+def newer(releases, package, running) -> list:
     """The released versions of `package` newer than `running`, oldest first."""
     versions = releases.get(package, ())
     return versions[bisect_right(versions, running):]
@@ -91,7 +91,8 @@ def oldest_outside(versions, running, ranges, points=None):
 def starting_policy(day, slots, deployments, advisories, exposures, releases) -> list:
     """Spec §14, exactly: rank closable exposures on windowed deployments by weight (highest
     first; ties by lower deployment_id, then lower advisory_id) and give each deployment+package
-    not yet upgraded the oldest newer release outside every range of that advisory."""
+    not yet upgraded the oldest newer release outside every range of that advisory
+    that fits. Once full, only previously selected shared versions can fit."""
     weekday = day % 7
     oldest_closer: dict = {}       # (advisory_id, running) -> version or None
     points: dict = {}              # advisory_id -> outside_points of its package's releases
@@ -99,7 +100,7 @@ def starting_policy(day, slots, deployments, advisories, exposures, releases) ->
     for e in exposures:
         deployment_id, advisory_id, package = e["deployment_id"], e["advisory_id"], e["package"]
         deployment = deployments.get(deployment_id)
-        if deployment is None or weekday not in deployment["windows"]:
+        if deployment is None or deployment.get("frozen") or weekday not in deployment["windows"]:
             continue
         running = deployment["packages"].get(package)
         advisory = advisories.get(advisory_id)
@@ -119,12 +120,34 @@ def starting_policy(day, slots, deployments, advisories, exposures, releases) ->
                    e["fix_by"], day)
         ranked.append((-w, deployment_id, advisory_id, package, target))
     ranked.sort()
-    plan, done = [], set()
-    for _, deployment_id, _, package, target in ranked:
-        if len(plan) >= slots:
-            break
+    plan, done, shared = [], set(), {}
+    used = 0
+    shared_points = {}
+    for _, deployment_id, advisory_id, package, target in ranked:
         if (deployment_id, package) in done:
             continue
+        if package[0] == "plain":
+            if used == slots:
+                continue
+            used += 1
+        elif used < slots:
+            targets = shared.setdefault(package, [])
+            at = bisect_left(targets, target)
+            if at == len(targets) or targets[at] != target:
+                targets.insert(at, target)
+                used += 1
+        else:
+            targets = shared.get(package)
+            if not targets or target > targets[-1]:
+                continue
+            # The paid sets never change after the budget is spent.
+            ranges = advisories[advisory_id]["ranges"]
+            if advisory_id not in shared_points:
+                shared_points[advisory_id] = outside_points(targets, ranges)
+            running = deployments[deployment_id]["packages"][package]
+            target = oldest_outside(targets, running, ranges, shared_points[advisory_id])
+            if target is None:
+                continue
         done.add((deployment_id, package))
         plan.append((deployment_id, package, target))
     return plan
@@ -132,6 +155,7 @@ def starting_policy(day, slots, deployments, advisories, exposures, releases) ->
 
 # --- the improved policy ----------------------------------------------------------------------
 
+AGGREGATE = True  # rank by all gains in the slot (False: largest single gain only)
 BANDS = ((90, 7), (70, 30), (40, 90), (0, 180))      # spec §9: severity floor, days to fix
 HORIZON = 7             # days of weight an upgrade is credited with: one window cycle
 GAP_POWER = 0           # weight of the wait until the deployment's next window (0: ignored)
@@ -242,7 +266,7 @@ def improved_policy(day, slots, deployments, advisories, exposures, releases) ->
     a newer release closes is a candidate. Its target is the newer release that removes the most
     weight: the open exposures it closes minus the exposures it would open (advisories whose
     ranges contain it), each credited with its weight over the coming days; the newest such
-    release on a tie. Candidates are taken by that value, highest first; any closable candidate
+    release on a tie. Candidates sharing a slot are ranked together. Any closable candidate
     left once value runs out still gets an upgrade while slots remain (rule 4).
 
     The target search runs over blocks of releases (see _PackageView) rather than every release:
@@ -257,7 +281,7 @@ def improved_policy(day, slots, deployments, advisories, exposures, releases) ->
     pairs: dict = {}
     for e in exposures:
         deployment = deployments.get(e["deployment_id"])
-        if deployment is None or weekday not in deployment["windows"] or \
+        if deployment is None or deployment.get("frozen") or weekday not in deployment["windows"] or \
                 e["package"] not in deployment["packages"] or e["advisory_id"] not in advisories:
             continue
         pairs.setdefault((e["deployment_id"], e["package"]), []).append(e)
@@ -324,9 +348,36 @@ def improved_policy(day, slots, deployments, advisories, exposures, releases) ->
         if GAP_POWER:
             value = value * next_window_gap(deployment["windows"], day) ** GAP_POWER
         ranked.append((-value, deployment_id, package, best[1]))
-    ranked.sort()
-    return [(deployment_id, package, target)
-            for _, deployment_id, package, target in ranked[:slots]]
+    return allocate(slots, ranked)
+
+
+def allocate(slots, ranked):
+    """Pick slots by combined gain. A deployment/package belongs to just its best target's group.
+
+    Do not add harmful upgrades to a full plan just because they would be free.
+    With capacity remaining, all feasible pairs (even negative gains) must be
+    included by rule 4. A group with only negative gains costs its least harmful
+    member when filling the last slot.
+    """
+    groups = {}
+    for candidate in ranked:
+        _, deployment_id, package, target = candidate
+        key = (package, target, deployment_id if package[0] == "plain" else None)
+        groups.setdefault(key, []).append(candidate)
+    if len(groups) < slots:
+        chosen = sorted(ranked)
+    else:
+        def order(group):
+            first = min(group)
+            score = sum(min(0, row[0]) for row in group) if AGGREGATE else first[0]
+            return (score or first[0], first)
+
+        chosen = []
+        for group in sorted(groups.values(), key=order)[:slots]:
+            useful = [row for row in group if row[0] <= 0]
+            chosen.extend(useful or [min(group)])
+        chosen.sort()
+    return [(d, p, target) for _, d, p, target in chosen]
 
 
 def make_plan(day, slots, deployments, advisories, exposures, releases) -> list:

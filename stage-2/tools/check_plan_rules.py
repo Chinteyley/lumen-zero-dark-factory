@@ -1,4 +1,4 @@
-"""A randomised check of rules 3 and 4 of spec §1 against any Exposure service's plans.
+"""A randomised check of rules 3 and 4 of spec §1 on plain packages.
 
 It drives the service only through the spec's API, building random states: deployments with random
 windows and criticality, releases published in random version order, advisories with several
@@ -17,10 +17,10 @@ told the service, computed here independently:
            exposures the checker expects (spec §9) before each plan
 
     # against a running service (reset is called, so never point it at real data):
-    python stage-1/tools/check_plan_rules.py --url http://127.0.0.1:8080 --trials 20
+    python stage-2/tools/check_plan_rules.py --url http://127.0.0.1:8080 --trials 20
 
     # against the in-process model with the planner in this checkout:
-    python stage-1/tools/check_plan_rules.py --model --trials 20
+    python stage-2/tools/check_plan_rules.py --model --trials 20
 
 Exit status 0 when every plan holds, 1 at the first violation (printed with the state it needs).
 """
@@ -271,7 +271,7 @@ class Checker:  # pylint: disable=too-many-instance-attributes
                 raise Violation(f"rule 3: unknown deployment in {u}; {state}")
             if day % 7 not in dep["windows"]:
                 raise Violation(f"rule 3: {u} outside windows {dep['windows']}; {state}")
-            if package not in dep["packages"]:
+            if u.get("ecosystem") != "plain" or package not in dep["packages"]:
                 raise Violation(f"rule 3: {did} does not run {package}: {u}; {state}")
             if not isinstance(version, str) or vt(version) not in self.released[package] or \
                     vt(version) <= dep["packages"][package]:

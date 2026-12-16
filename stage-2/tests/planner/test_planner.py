@@ -24,11 +24,11 @@ def v(text):
 
 def dep(criticality=3, windows=range(7), **packages):
     return {"criticality": criticality, "windows": frozenset(windows),
-            "packages": {p: v(x) for p, x in packages.items()}}
+            "packages": {("plain", p): v(x) for p, x in packages.items()}}
 
 
 def adv(package, ranges, severity=50, exploited_day=None, likelihood=10, published_day=0):
-    return {"package": package,
+    return {"package": ("plain", package),
             "ranges": [(None if a is None else v(a), None if b is None else v(b))
                        for a, b in ranges],
             "severity": severity, "likelihood": likelihood, "published_day": published_day,
@@ -36,31 +36,33 @@ def adv(package, ranges, severity=50, exploited_day=None, likelihood=10, publish
 
 
 def exp(deployment_id, advisory_id, package, opened_day=0, fix_by=90):
-    return {"deployment_id": deployment_id, "advisory_id": advisory_id, "package": package,
+    return {"deployment_id": deployment_id, "advisory_id": advisory_id, "package": ("plain", package),
             "opened_day": opened_day, "fix_by": fix_by}
 
 
 def rels(**packages):
-    return {p: sorted(v(x) for x in xs) for p, xs in packages.items()}
+    return {("plain", p): sorted(v(x) for x in xs) for p, xs in packages.items()}
 
 
 # --- a reference check of rules 3 and 4, written from spec §1 and §10 alone ------------------
 
 def check_rules(day, slots, deployments, advisories, exposures, releases, plan):
     done = set()
-    assert len(plan) <= slots
+    used = sum(p[0] == "plain" for d, p, v in plan) + len(
+        {(p, v) for d, p, v in plan if p[0] != "plain"})
+    assert used <= slots
     for deployment_id, package, target in plan:
         d = deployments[deployment_id]
-        assert day % 7 in d["windows"], "rule 3: outside windows"
+        assert not d.get("frozen") and day % 7 in d["windows"], "rule 3: outside windows"
         assert package in d["packages"], "rule 3: package not run"
         assert target in releases.get(package, ()), "rule 3: not released"
         assert target > d["packages"][package], "rule 3: not newer"
         assert (deployment_id, package) not in done, "rule 3: twice"
         done.add((deployment_id, package))
-    if len(plan) < slots:
+    if used < slots:
         for e in exposures:
             d = deployments[e["deployment_id"]]
-            if day % 7 not in d["windows"] or (e["deployment_id"], e["package"]) in done:
+            if d.get("frozen") or day % 7 not in d["windows"] or (e["deployment_id"], e["package"]) in done:
                 continue
             running = d["packages"][e["package"]]
             ranges = advisories[e["advisory_id"]]["ranges"]
@@ -80,7 +82,7 @@ def test_ranks_by_weight_then_deployment_then_advisory():
     releases = rels(a=["1.0.0", "2.0.0"])
     plan = planner.starting_policy(0, 2, deployments, advisories, exposures, releases)
     # d3 has the highest weight; then d1 and d2 tie on weight and d1 is lower.
-    assert plan == [("d3", "a", v("2.0.0")), ("d1", "a", v("2.0.0"))]
+    assert plan == [("d3", ("plain", "a"), v("2.0.0")), ("d1", ("plain", "a"), v("2.0.0"))]
 
 
 def test_tie_on_deployment_breaks_by_advisory_id_and_picks_its_target():
@@ -90,7 +92,7 @@ def test_tie_on_deployment_breaks_by_advisory_id_and_picks_its_target():
     exposures = [exp("d1", "A2", "a"), exp("d1", "A1", "a")]
     releases = rels(a=["1.0.0", "1.1.0", "1.2.0"])
     plan = planner.starting_policy(0, 5, deployments, advisories, exposures, releases)
-    assert plan == [("d1", "a", v("1.2.0"))]
+    assert plan == [("d1", ("plain", "a"), v("1.2.0"))]
 
 
 def test_ids_compare_as_strings():
@@ -99,7 +101,7 @@ def test_ids_compare_as_strings():
     exposures = [exp("d9", "A", "a"), exp("d10", "A", "a")]
     releases = rels(a=["1.0.0", "2.0.0"])
     plan = planner.starting_policy(0, 1, deployments, advisories, exposures, releases)
-    assert plan == [("d10", "a", v("2.0.0"))]       # "d10" < "d9" character by character
+    assert plan == [("d10", ("plain", "a"), v("2.0.0"))]       # "d10" < "d9" character by character
 
 
 def test_target_is_oldest_newer_release_outside_every_range_of_that_advisory():
@@ -108,7 +110,7 @@ def test_target_is_oldest_newer_release_outside_every_range_of_that_advisory():
     releases = rels(a=["1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0", "1.5.0", "2.0.0", "0.9.0"])
     plan = planner.starting_policy(0, 3, deployments, advisories, [exp("d1", "A", "a")],
                                    releases)
-    assert plan == [("d1", "a", v("1.2.0"))]
+    assert plan == [("d1", ("plain", "a"), v("1.2.0"))]
 
 
 def test_versions_compare_as_numbers():
@@ -117,7 +119,7 @@ def test_versions_compare_as_numbers():
     releases = rels(a=["1.9.0", "1.10.0", "1.9.5"])
     plan = planner.starting_policy(0, 3, deployments, advisories, [exp("d1", "A", "a")],
                                    releases)
-    assert plan == [("d1", "a", v("1.10.0"))]
+    assert plan == [("d1", ("plain", "a"), v("1.10.0"))]
 
 
 def test_one_upgrade_per_deployment_and_package():
@@ -128,7 +130,7 @@ def test_one_upgrade_per_deployment_and_package():
     exposures = [exp("d1", "A1", "a"), exp("d1", "A2", "a"), exp("d1", "B1", "b")]
     releases = rels(a=["1.0.0", "1.1.0", "1.2.0"], b=["1.0.0", "1.1.0"])
     plan = planner.starting_policy(0, 10, deployments, advisories, exposures, releases)
-    assert plan == [("d1", "a", v("1.1.0")), ("d1", "b", v("1.1.0"))]
+    assert plan == [("d1", ("plain", "a"), v("1.1.0")), ("d1", ("plain", "b"), v("1.1.0"))]
     check_rules(0, 10, deployments, advisories, exposures, releases, plan)
 
 
@@ -139,9 +141,9 @@ def test_windows(policy):
     exposures = [exp("d1", "A", "a"), exp("d2", "A", "a")]
     releases = rels(a=["1.0.0", "2.0.0"])
     assert policy(10, 5, deployments, advisories, exposures, releases) == \
-        [("d1", "a", v("2.0.0"))]                     # 10 mod 7 == 3
+        [("d1", ("plain", "a"), v("2.0.0"))]                     # 10 mod 7 == 3
     assert policy(8, 5, deployments, advisories, exposures, releases) == \
-        [("d2", "a", v("2.0.0"))]                     # 8 mod 7 == 1
+        [("d2", ("plain", "a"), v("2.0.0"))]                     # 8 mod 7 == 1
     assert policy(12, 5, deployments, advisories, exposures, releases) == []
 
 
@@ -165,7 +167,7 @@ def test_fixed_null_advisory_has_no_closer_and_is_not_listed(policy):
     exposures = [exp("d1", "A", "a"), exp("d1", "B", "b")]
     releases = rels(a=["1.0.0", "1.5.0", "3.0.0"], b=["1.0.0", "1.1.0"])
     plan = policy(0, 1, deployments, advisories, exposures, releases)
-    assert plan == [("d1", "b", v("1.1.0"))]
+    assert plan == [("d1", ("plain", "b"), v("1.1.0"))]
     check_rules(0, 1, deployments, advisories, exposures, releases, plan)
 
 
@@ -211,7 +213,7 @@ def test_rule4_fill(policy):
 
 def random_world(seed, deployments=300, packages=100, advisories=600, per_deployment=30):
     rng = random.Random(seed)
-    names = [f"p{i:03}" for i in range(packages)]
+    names = [("plain", f"p{i:03}") for i in range(packages)]
     releases = {}
     for name in names:
         out, cur = [], (1, 0, 0)
@@ -303,9 +305,9 @@ def test_improved_targets_the_release_that_closes_most_weight():
     exposures = [exp("d1", a, "a") for a in ("A1", "A2", "A3")]
     releases = rels(a=["1.0.0", "1.1.0", "1.2.0", "1.3.0"])
     assert planner.starting_policy(0, 1, deployments, advisories, exposures, releases) == \
-        [("d1", "a", v("1.1.0"))]
+        [("d1", ("plain", "a"), v("1.1.0"))]
     assert planner.improved_policy(0, 1, deployments, advisories, exposures, releases) == \
-        [("d1", "a", v("1.3.0"))]
+        [("d1", ("plain", "a"), v("1.3.0"))]
 
 
 def test_improved_avoids_a_target_that_opens_a_worse_exposure():
@@ -315,7 +317,7 @@ def test_improved_avoids_a_target_that_opens_a_worse_exposure():
                   "B": adv("a", [("2.0.0", None)], severity=100)}
     releases = rels(a=["1.0.0", "1.5.0", "2.0.0"])
     assert planner.improved_policy(0, 1, deployments, advisories, [exp("d1", "A", "a")],
-                                   releases) == [("d1", "a", v("1.5.0"))]
+                                   releases) == [("d1", ("plain", "a"), v("1.5.0"))]
 
 
 def test_improved_prefers_the_newest_of_equally_good_targets():
@@ -323,7 +325,7 @@ def test_improved_prefers_the_newest_of_equally_good_targets():
     advisories = {"A": adv("a", [(None, "1.1.0")])}
     releases = rels(a=["1.0.0", "1.1.0", "1.2.0", "1.4.0"])
     assert planner.improved_policy(0, 1, deployments, advisories, [exp("d1", "A", "a")],
-                                   releases) == [("d1", "a", v("1.4.0"))]
+                                   releases) == [("d1", ("plain", "a"), v("1.4.0"))]
 
 
 def test_improved_ranks_pairs_by_total_weight_removed():
@@ -334,7 +336,7 @@ def test_improved_ranks_pairs_by_total_weight_removed():
     exposures = [exp("d1", "A", "a"), exp("d1", "B", "a"), exp("d2", "A", "a")]
     releases = rels(a=["1.0.0", "2.0.0"])
     assert planner.improved_policy(0, 1, deployments, advisories, exposures, releases) == \
-        [("d1", "a", v("2.0.0"))]
+        [("d1", ("plain", "a"), v("2.0.0"))]
 
 
 def test_improved_credits_an_imminent_fix_by():
@@ -344,7 +346,7 @@ def test_improved_credits_an_imminent_fix_by():
     exposures = [exp("d1", "A", "a", fix_by=70), exp("d2", "A", "a", fix_by=10)]
     releases = rels(a=["1.0.0", "2.0.0"])
     assert planner.improved_policy(10, 1, deployments, advisories, exposures, releases) == \
-        [("d2", "a", v("2.0.0"))]
+        [("d2", ("plain", "a"), v("2.0.0"))]
 
 
 def test_improved_still_fills_with_a_negative_value_pair():
@@ -355,7 +357,7 @@ def test_improved_still_fills_with_a_negative_value_pair():
     releases = rels(a=["1.0.0", "2.0.0"])
     plan = planner.improved_policy(0, 3, deployments, advisories, [exp("d1", "A", "a")],
                                    releases)
-    assert plan == [("d1", "a", v("2.0.0"))]
+    assert plan == [("d1", ("plain", "a"), v("2.0.0"))]
     check_rules(0, 3, deployments, advisories, [exp("d1", "A", "a")], releases, plan)
 
 

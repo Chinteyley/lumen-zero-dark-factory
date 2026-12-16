@@ -1,4 +1,4 @@
-"""The optimised policies of app/planner.py give exactly the plans of the 474f352 reference
+"""The optimised policies of app/planner.py give exactly the plans of the brute-force reference
 (tests/planner/reference_planner.py) on random states, and finish within 200 ms on the edges of
 the spec §2 data volume (the builder's stress cases, tools/stress_planner.py)."""
 from __future__ import annotations
@@ -25,7 +25,7 @@ def random_state(rng: random.Random):  # pylint: disable=too-many-locals
     """A random planner input: few or many packages, releases with gaps and shared endpoints,
     advisories with 1-10 possibly overlapping ranges and null bounds, exploited or not."""
     npkg = rng.choice((1, 2, 5, 12))
-    names = [f"p{i}" for i in range(npkg)]
+    names = [(rng.choice(("plain", "wren", "crane", "heron")), f"p{i}") for i in range(npkg)]
     releases = {}
     for name in names:
         pool = {(rng.randint(0, 2), rng.randint(0, 6), rng.randint(0, 6))
@@ -56,7 +56,7 @@ def random_state(rng: random.Random):  # pylint: disable=too-many-locals
                 packages[name] = rng.choice(releases[name])
         deployments[f"d{i:02}"] = {"criticality": rng.randint(1, 5),
                                    "windows": frozenset(rng.sample(range(7), rng.randint(1, 7))),
-                                   "packages": packages}
+                                   "packages": packages, "frozen": rng.random() < .1}
     exposures = []
     for did, d in deployments.items():
         for aid, a in advisories.items():

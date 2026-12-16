@@ -1,11 +1,11 @@
 """An in-process model of the service, for fast planner experiments only.
 
-It answers exactly the requests world_1.World makes, with the same semantics as the spec, and
+It answers exactly the requests world_2.World makes, with the same semantics as the spec, and
 plans with app/planner.py. It does no validation, authentication or persistence: it is not the
 service and is never shipped. tools/measure_loss.py measures the real containers; this model only
 lets a policy be tried on many seeds in seconds.
 
-    python stage-1/tools/model_loss.py --seeds 1-20 --policies starting,improved
+    python stage-2/tools/model_loss.py --seeds 1-20 --policies starting,improved
 """
 from __future__ import annotations
 
@@ -25,12 +25,21 @@ from app import planner  # noqa: E402  pylint: disable=wrong-import-position
 BANDS = ((90, 7), (70, 30), (40, 90), (0, 180))     # spec §9
 
 
-def vt(text):
-    return tuple(int(x) for x in text.split("."))
+def pkey(body):
+    return body.get("ecosystem", "plain"), body["package"]
 
 
-def vs(t):
-    return ".".join(map(str, t))
+def named(package):
+    return {"ecosystem": package[0], "package": package[1]}
+
+
+def vt(package, text):
+    if text is None:
+        return None
+    if package[0] == "plain":
+        return tuple(int(x) for x in text.split("."))
+    import world_2
+    return world_2.order(package[0], text)
 
 
 class Model:  # pylint: disable=too-many-instance-attributes
@@ -51,9 +60,13 @@ class Model:  # pylint: disable=too-many-instance-attributes
                                           "windows": sorted(d["windows"]), "packages": {},
                                           "last_scan_day": None}
                      for d in body["deployments"]}
-        self.releases: dict[str, list] = {}
+        self.releases = {}
+        self.spelling = {}
+        self.scans = {}
+        self.freezes = {}
+        self.original = {}
         self.advs: dict[str, dict] = {}
-        self.by_package: dict[str, list] = {}
+        self.by_package: dict[tuple, list] = {}
         self.open: dict[str, dict] = {d: {} for d in self.deps}
         self.day = 0
 
@@ -80,21 +93,33 @@ class Model:  # pylint: disable=too-many-instance-attributes
         self.day = max(self.day, day)
         parts = path.strip("/").split("/")
         if parts == ["releases"]:
-            lst = self.releases.setdefault(body["package"], [])
-            lst.append(vt(body["version"]))
+            p = pkey(body)
+            key = vt(p, body["version"])
+            self.spelling[p, key] = body["version"]
+            lst = self.releases.setdefault(p, [])
+            lst.append(key)
             lst.sort()
             return 201, {"release": body}
+        if parts == ["yanks"]:
+            p = pkey(body)
+            self.releases[p].remove(vt(p, body["version"]))
+            return 200, {"yank": body}
+        if parts == ["freezes"]:
+            self.freezes.setdefault(body["deployment_id"], []).append((body["from"], body["until"]))
+            return 201, {"freeze": body}
         if parts == ["advisories"]:
+            p = pkey(body)
+            self.original[body["advisory_id"]] = body["ranges"]
             aid = body["advisory_id"]
-            self.advs[aid] = {"package": body["package"],
-                              "ranges": [(None if r["introduced"] is None else vt(r["introduced"]),
-                                          None if r["fixed"] is None else vt(r["fixed"]))
+            self.advs[aid] = {"package": p,
+                              "ranges": [(vt(p, r["introduced"]),
+                                          vt(p, r["fixed"]))
                                          for r in body["ranges"]],
                               "severity": body["severity"], "likelihood": body["likelihood"],
                               "published_day": day, "exploited_day": None}
-            self.by_package.setdefault(body["package"], []).append(aid)
+            self.by_package.setdefault(p, []).append(aid)
             for did, dep in self.deps.items():
-                if body["package"] in dep["packages"]:
+                if p in dep["packages"]:
                     self.refresh(did, day)
             return 201, {"advisory": {}}
         if parts[0] == "advisories" and parts[2] == "exploited":
@@ -102,7 +127,8 @@ class Model:  # pylint: disable=too-many-instance-attributes
             return 200, {"advisory": {}}
         if parts[0] == "deployments" and parts[2] == "scans":
             dep = self.deps[parts[1]]
-            dep["packages"] = {p["package"]: vt(p["version"]) for p in body["packages"]}
+            scan = self.scans[parts[1]] = {pkey(p): p["version"] for p in body["packages"]}
+            dep["packages"] = {p: vt(p, v) for p, v in scan.items()}
             dep["last_scan_day"] = day
             self.refresh(parts[1], day)
             return 200, {"deployment": {}}
@@ -122,6 +148,7 @@ class Model:  # pylint: disable=too-many-instance-attributes
 
     def plan(self, day, slots):
         deployments = {did: {"criticality": d["criticality"], "windows": frozenset(d["windows"]),
+                             "frozen": any(lo <= day <= hi for lo, hi in self.freezes.get(did, ())),
                              "packages": dict(d["packages"])} for did, d in self.deps.items()}
         exposures = [{"deployment_id": did, "advisory_id": aid, **e}
                      for did, held in sorted(self.open.items())
@@ -133,7 +160,8 @@ class Model:  # pylint: disable=too-many-instance-attributes
         took = time.perf_counter() - started
         self.plan_seconds += took
         self.slowest = max(self.slowest, took)
-        return [{"deployment_id": d, "package": p, "version": vs(v)} for d, p, v in upgrades]
+        return [{"deployment_id": d, **named(p), "version": self.spelling[p, v]}
+                for d, p, v in upgrades]
 
     def get(self, path, token, **params):  # pylint: disable=unused-argument
         self.calls += 1
@@ -145,8 +173,8 @@ class Model:  # pylint: disable=too-many-instance-attributes
                     e = self.open[did][aid]
                     a = self.advs[aid]
                     rows.append({"deployment_id": did, "advisory_id": aid,
-                                 "package": e["package"],
-                                 "version": vs(self.deps[did]["packages"][e["package"]]),
+                                 **named(e["package"]),
+                                 "version": self.scans[did][e["package"]],
                                  "opened_day": e["opened_day"], "fix_by": e["fix_by"],
                                  "exploited": a["exploited_day"] is not None,
                                  "overdue": self.day > e["fix_by"]})
@@ -155,8 +183,8 @@ class Model:  # pylint: disable=too-many-instance-attributes
             d = self.deps[parts[1]]
             return {"deployment": {"deployment_id": parts[1], "team_id": d["team_id"],
                                    "criticality": d["criticality"], "windows": d["windows"],
-                                   "packages": [{"package": p, "version": vs(v)}
-                                                for p, v in sorted(d["packages"].items())],
+                                   "packages": [{**named(p), "version": self.scans[parts[1]][p]}
+                                                for p in sorted(d["packages"])],
                                    "last_scan_day": d["last_scan_day"]}}
         if parts == ["summary"]:
             rows = self.get("/exposures", token)["exposures"]
@@ -170,10 +198,8 @@ class Model:  # pylint: disable=too-many-instance-attributes
                     "exploited_open": sum(r["exploited"] for r in rows), "risk": risk}
         if parts[0] == "advisories":
             a = self.advs[parts[1]]
-            return {"advisory": {"advisory_id": parts[1], "package": a["package"],
-                                 "ranges": [{"introduced": None if i is None else vs(i),
-                                             "fixed": None if f is None else vs(f)}
-                                            for i, f in a["ranges"]],
+            return {"advisory": {"advisory_id": parts[1], **named(a["package"]),
+                                 "ranges": self.original[parts[1]],
                                  "severity": a["severity"], "likelihood": a["likelihood"],
                                  "published_day": a["published_day"],
                                  "exploited_day": a["exploited_day"]}}
@@ -201,22 +227,22 @@ def main() -> int:
     args = parser.parse_args()
     sys.path.insert(0, args.sim)
     import held      # pylint: disable=import-outside-toplevel
-    import world_1   # pylint: disable=import-outside-toplevel
+    import world_2   # pylint: disable=import-outside-toplevel
 
     policies = args.policies.split(",")
-    sizes = world_1.largest() if args.size == "largest" else {}
+    sizes = world_2.largest() if args.size == "largest" else {}
     table = {p: [] for p in policies}
     print("seed  " + "  ".join(f"{p:>12}" for p in policies) + "   score(last vs first)  "
           "slowest plan")
     for seed in seeds(args.seeds):
-        quarter = world_1.make_quarter(seed, **sizes)
+        quarter = world_2.make_quarter(seed, **sizes)
         losses, slowest = [], 0.0
         for p in policies:
             model = Model(p)
-            world = world_1.World(quarter, model, 1)
+            world = world_2.World(quarter, model, 2)
             world.play()
             if not args.no_audit:
-                world_1.audit(world)
+                world_2.audit(world)
             losses.append(world.result.loss)
             table[p].append(world.result.loss)
             slowest = max(slowest, model.slowest)
