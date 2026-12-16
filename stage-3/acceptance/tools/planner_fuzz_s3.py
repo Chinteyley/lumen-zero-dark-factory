@@ -21,12 +21,16 @@ import random
 import sys
 
 
+MAX_DEPLOYMENTS = 3
+SHARED_ONLY = False
+
+
 def gen(rng):
     names = ["a", "b", "c", "d", "e"][: rng.randint(2, 5)]
     pk = {n: (rng.choice(["plain", "wren"]), n) for n in names}
     # requirements stay in one ecosystem: give everything the same ecosystem half the time
-    if rng.random() < 0.5:
-        eco = rng.choice(["plain", "wren"])
+    if SHARED_ONLY or rng.random() < 0.5:
+        eco = "wren" if SHARED_ONLY else rng.choice(["plain", "wren"])
         pk = {n: (eco, n) for n in names}
     pkgs = list(pk.values())
     released = {p: sorted(rng.sample(range(1, 6), rng.randint(1, 4))) for p in pkgs}
@@ -50,7 +54,7 @@ def gen(rng):
                 reqs = ()
             requires.setdefault(p, {})[v] = reqs
     deployments = {}
-    for i in range(rng.randint(1, 3)):
+    for i in range(rng.randint(1, MAX_DEPLOYMENTS)):
         run = {p: rng.choice(released[p][:max(1, len(released[p]) - 1)])
                for p in pkgs if rng.random() < 0.85}
         deployments[f"d{i}"] = {"criticality": rng.randint(1, 5),
@@ -249,9 +253,23 @@ def main():
     ap.add_argument("stage3")
     ap.add_argument("--trials", type=int, default=3000)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--deployments", type=int, default=3, help="most deployments per instance")
+    ap.add_argument("--shared-only", action="store_true", help="every package in wren")
     args = ap.parse_args()
+    global MAX_DEPLOYMENTS, SHARED_ONLY  # pylint: disable=global-statement
+    MAX_DEPLOYMENTS, SHARED_ONLY = args.deployments, args.shared_only
     sys.path.insert(0, os.path.abspath(args.stage3))
     from app import planner  # pylint: disable=import-outside-toplevel
+    extra = {"extend_calls": 0, "extend_moves": 0}
+    if hasattr(planner, "extend_shared"):     # white-box: count moves the S3-E extension adds
+        original = planner.extend_shared
+
+        def counted(day, deployments, advisories, plan):
+            before = len(plan.output)
+            original(day, deployments, advisories, plan)
+            extra["extend_calls"] += 1
+            extra["extend_moves"] += len(plan.output) - before
+        planner.extend_shared = counted
 
     rng = random.Random(args.seed)
     stats = {"plans": 0, "nonempty": 0, "multi": 0, "rule": 0, "start_exact": 0, "start_size_only": 0,
@@ -293,7 +311,7 @@ def main():
                     failures.append((trial, policy, f"starting: got {got}, restart {sorted(a)}, "
                                      f"finish {sorted(b)}", inst, ups))
     os.environ.pop("PLANNER_POLICY", None)
-    print(stats)
+    print({**stats, **extra})
     for trial, policy, problem, inst, ups in failures[:5]:
         print(f"--- trial {trial} {policy}: {problem}\n  plan {ups}\n  instance {inst}")
     return 1 if failures else 0
