@@ -13,6 +13,7 @@ import threading
 from urllib.parse import parse_qsl, unquote
 
 from . import validation as v
+from .versions import ECOSYSTEMS
 from .state import Refusal, State, parse_reset
 from .storage import Log, canonical
 
@@ -37,17 +38,18 @@ class Raw:  # pylint: disable=too-few-public-methods
 # --- the state-changing requests (spec §12 lists all seven) ----------------------------
 
 def _release_body(body):
-    v.obj(body, ("package", "version", "day"))
-    v.package(body["package"])
-    v.version(body["version"])
+    v.obj(body, ("package", "version", "day"), ("ecosystem",))
+    ecosystem, _ = v.package_key(body)
+    v.version(ecosystem, body["version"])
     v.day(body["day"])
 
 
 def _advisory_body(body):
-    v.obj(body, ("advisory_id", "package", "ranges", "severity", "likelihood", "day"))
+    v.obj(body, ("advisory_id", "package", "ranges", "severity", "likelihood", "day"),
+          ("ecosystem",))
     v.ident(body["advisory_id"], "advisory_id")
-    v.package(body["package"])
-    v.ranges(body["ranges"])
+    ecosystem, _ = v.package_key(body)
+    v.ranges(ecosystem, body["ranges"])
     v.integer(body["severity"], "severity", 0, 100)
     v.integer(body["likelihood"], "likelihood", 0, 1000)
     v.day(body["day"])
@@ -65,12 +67,12 @@ def _scan_body(body):
         raise v.Invalid("packages must be a list")
     seen = set()
     for row in body["packages"]:
-        v.obj(row, ("package", "version"))
-        v.package(row["package"])
-        v.version(row["version"])
-        if row["package"] in seen:
+        v.obj(row, ("package", "version"), ("ecosystem",))
+        package = v.package_key(row)
+        v.version(package[0], row["version"])
+        if package in seen:
             raise v.Invalid(f"package {row['package']} listed twice")
-        seen.add(row["package"])
+        seen.add(package)
 
 
 def _change_body(body):
@@ -212,22 +214,21 @@ class Book:
         kind = command_for(path)[0]
         forced = record["r"] if kind == "plan" and record["s"] == 201 else None
         if forced is not None:
-            _check_forced_plan(forced, body)
+            _check_forced_plan(forced)
         status, answer = self.run(caller, path, body, forced)
         if status != record["s"] or answer != record["r"]:
             raise ValueError(f"record of {path} does not replay to its answer")
         self.remember(caller, key, path, body, status, answer)
 
 
-def _check_forced_plan(forced, body):
+def _check_forced_plan(forced):
     """The shape of a plan record replayed from a log or an import."""
     plan = forced.get("plan") if isinstance(forced, dict) else None
     if not isinstance(plan, dict) or not isinstance(plan.get("upgrades"), list):
         raise ValueError("malformed plan record")
     for upgrade in plan["upgrades"]:
-        v.obj(upgrade, ("deployment_id", "package", "version"))
-    if not isinstance(body, dict) or len(plan["upgrades"]) > body.get("slots", -1):
-        raise ValueError("malformed plan record")
+        v.obj(upgrade, ("deployment_id", "ecosystem", "package", "version"))
+        v.ident(upgrade["deployment_id"], "deployment_id")
 
 
 def digest(lines):
@@ -376,7 +377,7 @@ class Service:
         """GET /exposures (spec §9, decision D5)."""
         params = {}
         for name, value in parse_qsl(query, keep_blank_values=True):
-            if name not in ("deployment_id", "limit", "after") or name in params:
+            if name not in ("deployment_id", "limit", "after", "ecosystem") or name in params:
                 return error(422, "validation_failed", f"unexpected query parameter {name}")
             params[name] = value
         if "deployment_id" in params:
@@ -389,6 +390,9 @@ class Service:
             scope = {d for d, row in state.deployments.items() if row["team_id"] == team}
         else:
             scope = None
+        ecosystem = params.get("ecosystem")
+        if ecosystem is not None and ecosystem not in ECOSYSTEMS:
+            return error(422, "validation_failed", "invalid ecosystem")
         limit = 100
         if "limit" in params:
             text = params["limit"]
@@ -402,7 +406,7 @@ class Service:
                 return error(422, "validation_failed", "after must be <deployment_id>/"
                                                        "<advisory_id>")
             after = tuple(parts)
-        page, has_more = state.exposure_page(scope, after, limit)
+        page, has_more = state.exposure_page(scope, after, limit, ecosystem)
         return 200, {"exposures": page, "has_more": has_more}
 
     # --- /_test/ (spec §4, §13) ----------------------------------------------------------

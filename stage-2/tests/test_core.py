@@ -46,7 +46,7 @@ def test_versions_compare_as_numbers(c):  # L036 L093
     c.advise(ranges=[{"introduced": "1.0.0", "fixed": "1.10.0"}])
     c.scan("d1", libz="1.2.0")
     status, answer = c.plan(0, 5)
-    assert answer["plan"]["upgrades"] == [{"deployment_id": "d1", "package": "libz",
+    assert answer["plan"]["upgrades"] == [{"deployment_id": "d1", "ecosystem": "plain", "package": "libz",
                                            "version": "1.10.0"}]
 
 
@@ -230,7 +230,7 @@ def test_token_refusals(c):  # L080 L081
 # --- §6–§8 ---------------------------------------------------------------------------------
 
 def test_releases(c):  # L090 L092
-    assert c.release("1.0.0", day=2) == (201, {"release": {"package": "libz",
+    assert c.release("1.0.0", day=2) == (201, {"release": {"ecosystem": "plain", "package": "libz",
                                                           "version": "1.0.0", "day": 2}})
     assert code(c.release("1.0.0", day=2)[1]) == "already_released"
 
@@ -238,7 +238,7 @@ def test_releases(c):  # L090 L092
 def test_advisories(c):  # L100-L108
     status, answer = c.advise(day=3)                 # no release of libz needed
     assert status == 201
-    assert answer["advisory"] == {"advisory_id": "A1", "package": "libz",
+    assert answer["advisory"] == {"advisory_id": "A1", "ecosystem": "plain", "package": "libz",
                                   "ranges": [{"introduced": "1.0.0", "fixed": "1.2.0"}],
                                   "severity": 75, "likelihood": 100, "published_day": 3,
                                   "exploited_day": None}
@@ -261,8 +261,9 @@ def test_scans(c):  # L110-L116
                                     "windows": [0, 3], "packages": [], "last_scan_day": None}
     status, answer = c.scan("d2", day=4, libz="1.0.0", abc="2.0.0")
     assert status == 200
-    assert answer["deployment"]["packages"] == [{"package": "abc", "version": "2.0.0"},
-                                                {"package": "libz", "version": "1.0.0"}]
+    assert answer["deployment"]["packages"] == [
+        {"ecosystem": "plain", "package": "abc", "version": "2.0.0"},
+        {"ecosystem": "plain", "package": "libz", "version": "1.0.0"}]
     assert answer["deployment"]["last_scan_day"] == 4
     assert code(c.scan("d2", day=4, libz="1.1.0")[1]) == "unknown_release"
     assert c.get("/deployments/d2", OPS)[1]["deployment"]["packages"][1]["version"] == "1.0.0"
@@ -287,8 +288,8 @@ def test_exposure_lifecycle(c):  # L002 L109 L131-L138
     c.scan("d1", day=1, libz="1.0.0")
     c.advise(day=2, severity=95)                   # publication opens it, fix_by +7
     rows = c.exposures()
-    assert rows == [{"deployment_id": "d1", "advisory_id": "A1", "package": "libz",
-                     "version": "1.0.0", "opened_day": 2, "fix_by": 9, "exploited": False,
+    assert rows == [{"deployment_id": "d1", "advisory_id": "A1", "ecosystem": "plain",
+                     "package": "libz", "version": "1.0.0", "opened_day": 2, "fix_by": 9, "exploited": False,
                      "overdue": False}]
     c.scan("d1", day=5, libz="1.1.0")              # still inside: the same exposure (D4)
     assert c.exposures()[0]["version"] == "1.1.0"
@@ -367,7 +368,7 @@ def test_plans(c):  # L150-L155
     assert (status, answer) == (201, {"plan": {"day": 1, "slots": 5, "upgrades": []}})
     assert code(c.plan(day=1, slots=5)[1]) == "already_planned"
     status, answer = c.plan(day=7, slots=1)        # d2 has criticality 5: first
-    assert answer["plan"]["upgrades"] == [{"deployment_id": "d2", "package": "libz",
+    assert answer["plan"]["upgrades"] == [{"deployment_id": "d2", "ecosystem": "plain", "package": "libz",
                                            "version": "1.2.0"}]
     assert c.get("/deployments/d2", OPS)[1]["deployment"]["packages"][0]["version"] == "1.0.0"
     assert c.plan(day=8, slots=1001)[0] == 422
@@ -404,7 +405,7 @@ def test_retries(c):  # L170-L175
     body = {"package": "libz", "version": "1.0.0", "day": 0}
     assert c.post("/releases", FEED, body, key="r1")[0] == 201
     assert c.post("/releases", FEED, dict(reversed(list(body.items()))), key="r1") == \
-        (201, {"release": body})                    # same parsed body (D7)
+        (201, {"release": {"ecosystem": "plain", **body}})                    # same parsed body (D7)
     assert code(c.post("/releases", FEED, {**body, "version": "1.1.0"}, key="r1")[1]) == \
         "idempotency_key_reuse"
     assert code(c.post("/advisories/A1/exploited", FEED, {"day": 0}, key="r1")[1]) in (

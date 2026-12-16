@@ -13,10 +13,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from helpers import FEED, OPS, Client  # noqa: E402  pylint: disable=wrong-import-position
 
 
-def from_scratch(state):
+def from_scratch(state, day=0):
     """The planner inputs built directly from the state, as before caching."""
     deployments = {d: {"criticality": row["criticality"], "windows": row["windows"],
-                       "packages": dict(row["packages"])}
+                       "packages": dict(row["packages"]),
+                       "frozen": any(a <= day <= b for a, b in row["freezes"])}
                    for d, row in state.deployments.items()}
     advisories = {a: {"package": row["package"], "ranges": list(row["parsed"]),
                       "severity": row["severity"], "likelihood": row["likelihood"],
@@ -28,7 +29,8 @@ def from_scratch(state):
                          "opened_day": e["opened_day"], "fix_by": e["fix_by"]}
                         for (d, a), e in state.exposures.items()),
                        key=lambda e: (e["deployment_id"], e["advisory_id"]))
-    releases = {p: list(v) for p, v in state.releases.items()}
+    releases = {p: [x for x in v if (p, x) not in state.yanked]
+                for p, v in state.releases.items()}
     return deployments, advisories, exposures, releases
 
 
@@ -68,21 +70,21 @@ WRITES = [
 def test_cached_views_track_every_write(c):
     state = c.service.book.state
     for write in WRITES:
-        handed = state.planner_inputs()
+        handed = state.planner_inputs(0)
         kept = copy.deepcopy(handed)
         write(c)
         state = c.service.book.state
-        assert normalised(state.planner_inputs()) == normalised(from_scratch(state))
+        assert normalised(state.planner_inputs(0)) == normalised(from_scratch(state))
         assert handed == kept          # a view given to an earlier plan never changes
 
 
 def test_views_after_restart_and_import(c, tmp_path):
     for write in WRITES:
         write(c)
-    before = normalised(c.service.book.state.planner_inputs())
+    before = normalised(c.service.book.state.planner_inputs(0))
     c.restart()
-    assert normalised(c.service.book.state.planner_inputs()) == before
+    assert normalised(c.service.book.state.planner_inputs(0)) == before
     _, document = c.call("GET", "/_test/export")
     other = Client(tmp_path / "other")
     assert other.call("POST", "/_test/import", body=document)[0] == 204
-    assert normalised(other.service.book.state.planner_inputs()) == before
+    assert normalised(other.service.book.state.planner_inputs(0)) == before
