@@ -533,15 +533,28 @@ def walk(ranked, deployments, advisories, plan):
     for row in ranked:
         rows.setdefault(row[1], []).append(row)
     heap = []
+    # Equal scans with the same moves have identical dependency constraints.
+    # Intern the scan and move signatures so large fleets can share searches.
+    scans, states, single_cache, bundle_cache = {}, {}, {}, {}
+    scan_id = {}
+    for did in rows:
+        key = frozenset(deployments[did]["packages"].items())
+        scan_id[did] = scans.setdefault(key, len(scans))
+
+    def state_id(did):
+        key = scan_id[did], frozenset(plan.moves.get(did, {}).items())
+        return states.setdefault(key, len(states))
 
     def enqueue(did):
         search = _Search(plan, did, deployments[did])
-        singles = {}
+        singles = single_cache.setdefault(state_id(did), {})
         for rank, _, aid, p, _ in rows[did]:
             if p in search.locked:
                 continue
             if p not in singles:
                 singles[p] = search.singles(p)
+            if not singles[p]:
+                continue
             target = oldest_outside(singles[p], search.current[p], advisories[aid]["ranges"])
             if target is not None:
                 heappush(heap, (rank, did, aid, p, target))
@@ -559,11 +572,21 @@ def walk(ranked, deployments, advisories, plan):
             for _, did, aid, p, first in sets:
                 if p in plan.moves.get(did, {}):
                     continue
-                search = _Search(plan, did, deployments[did])
-                versions = plan.releases[p]
-                targets = (v for v in versions[bisect_left(versions, first):]
-                           if not inside(v, advisories[aid]["ranges"]))
-                bundle = search.bundle(p, targets, minimum=True)
+                remaining = len(deployments[did]["packages"]) - len(plan.moves.get(did, {}))
+                # With enough slots for every remaining package, sharing
+                # cannot affect either feasibility or the tie-break.
+                cacheable = plan.left >= remaining
+                key = state_id(did), aid
+                if cacheable and key in bundle_cache:
+                    bundle = bundle_cache[key]
+                else:
+                    search = _Search(plan, did, deployments[did])
+                    versions = plan.releases[p]
+                    targets = (v for v in versions[bisect_left(versions, first):]
+                               if not inside(v, advisories[aid]["ranges"]))
+                    bundle = search.bundle(p, targets, minimum=True)
+                    if cacheable:
+                        bundle_cache[key] = bundle
                 if bundle:
                     plan.add(did, bundle)
                     break
@@ -571,6 +594,7 @@ def walk(ranked, deployments, advisories, plan):
                 return plan.output
         if before and not plan.left:
             heap.clear()
+            single_cache.clear()  # only paid versions are eligible now
             for did in rows:
                 enqueue(did)
         else:
