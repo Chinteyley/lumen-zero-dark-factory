@@ -390,7 +390,7 @@ def allocate(slots, ranked):
     return [(d, p, target) for _, d, p, target in chosen]
 
 
-def make_plan(day, slots, deployments, advisories, exposures, releases) -> list:
+def make_plan(day, slots, deployments, advisories, exposures, releases, requires=None) -> list:
     """The upgrades of the plan for `day` with `slots` slots, in plan order."""
     if slots <= 0:
         return []
