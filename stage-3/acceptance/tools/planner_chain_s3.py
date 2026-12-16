@@ -3,7 +3,10 @@ p0 -> p1 -> ... -> p(N-1); version 1 of each requires the next at exactly 1, ver
 require the next at 2 or newer; an advisory covers p(N-1) below 2. Closing it needs all N
 packages moved together (N slots, wren, one deployment). With N-1 slots no set fits.
 
-  python planner_chain_s3.py <stage-3 dir> N V SLOTS [starting]
+  python planner_chain_s3.py <stage-3 dir> N V SLOTS [starting] [blocked]
+
+blocked: p0 has no release newer than 1, so no set closes the exposure whatever the slots
+(the search must fail without trying every version combination below it).
 """
 import os
 import sys
@@ -13,10 +16,13 @@ sys.path.insert(0, os.path.abspath(sys.argv[1]))
 from app import planner  # noqa: E402
 
 n, nv, slots = int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
-if len(sys.argv) > 5:
+flags = set(sys.argv[5:])
+if "starting" in flags:
     os.environ["PLANNER_POLICY"] = "starting"
 P = [("wren", f"p{i:02d}") for i in range(n)]
 releases = {p: list(range(1, nv + 1)) for p in P}
+if "blocked" in flags:
+    releases[P[0]] = [1]
 requires = {}
 for i, p in enumerate(P):
     nxt = P[i + 1] if i + 1 < n else None
