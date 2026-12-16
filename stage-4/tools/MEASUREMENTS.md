@@ -1,5 +1,9 @@
 # Stage 4 planner measurements
 
+These measurements cover the initial Stage 4 policy at `0facc31`.
+See [the HTTP comparison and retry experiments](STAGE4_TRIAL.md)
+for the current D50 planner and its independent confirmation seeds.
+
 The Stage 4 default reduced loss on all 12 paired 90-day quarters below.
 Across those quarters loss fell **65.92%** in total, from 4,048,385,308
 to 1,379,686,029. The [policy trials](POLICY_TRIAL.md) explain why the default
@@ -85,7 +89,7 @@ and ten simultaneous triples, starting took 98.6 ms and default took 130.4 ms.
 
 ## Reproduce
 
-Run from `stage-4/` with the harness Python. Supply `--sim` to the simulator
+Run from `stage-4/` at `0facc31` with the harness Python. Supply `--sim` to the simulator
 tools if the directory containing `world_4.py` is in a different location.
 
 ```sh
