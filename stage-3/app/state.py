@@ -73,8 +73,43 @@ def team_caller(team_id):
     return f"team:{team_id}"
 
 
-class State:  # pylint: disable=too-many-instance-attributes
-    """Everything accepted since the last reset."""
+def tops(packages, requires):
+    """`via` for every package a deployment runs (stage 3, D32): {package: [names]} of the
+    top-level packages that reach it over requirements between packages the deployment runs,
+    sorted, the package itself included when it is top-level. `packages` maps package ->
+    version key; `requires` maps (package, version key) -> ((dep package, range), ...)."""
+    edges = {package: [dep for dep, _ in requires.get((package, ver), ()) if dep in packages]
+             for package, ver in packages.items()}
+    required = {dep for found in edges.values() for dep in found}
+    via = {package: set() for package in packages}
+    for top in packages:
+        if top in required:
+            continue
+        seen, stack = set(), [top]
+        while stack:
+            package = stack.pop()
+            if package not in seen:
+                seen.add(package)
+                via[package].add(top[1])
+                stack.extend(edges[package])
+    return {package: sorted(names) for package, names in via.items()}
+
+
+def latest(history, day):
+    """The last entry of a day-ordered history whose day is at most `day`, or None. Days
+    never decrease (spec §3), so the last of several same-day entries is the one in force at
+    the end of that day (D35)."""
+    index = bisect.bisect_right(history, day, key=lambda entry: entry[0])
+    return history[index - 1] if index else None
+
+
+class State:  # pylint: disable=too-many-instance-attributes,too-many-public-methods
+    """Everything accepted since the last reset.
+
+    Stage 3 reads the past (`as_of`, D35): each deployment keeps its settings history and
+    scan history, and each exposure key keeps the intervals [opened_day, closed_day) in which
+    it was open. A day below the highest accepted one can no longer change, so what is worked
+    out for it is cached."""
 
     def __init__(self, reset):
         self.teams = {t["team_id"]: {} for t in reset["teams"]}
@@ -88,10 +123,16 @@ class State:  # pylint: disable=too-many-instance-attributes
             d["deployment_id"]: {"team_id": d["team_id"], "criticality": d["criticality"],
                                  "windows": frozenset(d["windows"]), "packages": {},
                                  "scan_text": {}, "freezes": [],
-                                 "last_scan_day": None}
+                                 "last_scan_day": None,
+                                 # [(day, criticality, windows)], the reset's values first
+                                 "settings": [(-1, d["criticality"],
+                                               frozenset(d["windows"]))],
+                                 # [[day, scan_text, packages, via or None]]
+                                 "scans": []}
             for d in reset["deployments"]}
         self.releases = {}          # package -> ascending list of version tuples
         self.released = {}          # (package, version key) -> released spelling
+        self.requires = {}          # (package, version key) -> ((dep package, range), ...)
         self.yanked = set()         # still released and scannable, excluded from plans
         self.advisories = {}        # advisory_id -> record (parsed ranges kept alongside)
         self.by_package = {}        # package -> [advisory_id]
@@ -101,15 +142,20 @@ class State:  # pylint: disable=too-many-instance-attributes
         # so the planner reads these dicts directly instead of copies.
         self.exposures = {}
         self.held = {d: set() for d in self.deployments}   # deployment -> {advisory_id}
+        self.intervals = {}         # exposure key -> [[opened_day, fix_by, closed_day|None]]
+        self.ever = []              # every exposure key that was ever open, sorted
         self.plans = {}             # day -> plan record
         self.highest = 0            # the highest accepted day (spec §3)
+        self.floor = 0              # the lowest `as_of` (D34: after a stage-1/2 import)
         self._order = {}            # optional ecosystem -> sorted exposure keys
         self._summary = None
+        self._past = {}             # day below highest -> {ecosystem|None|"summary": ...}
         # The planner's read-only views (decision D10 interface), cached between plans and
         # dropped for the one deployment, advisory or package a write touches.
         self._view_deployments = {}
         self._view_advisories = {}
         self._view_releases = {}
+        self._view_requires = {}    # package -> {version key: requires}, replaced on change
 
     # --- callers -------------------------------------------------------------------------
 
@@ -124,14 +170,26 @@ class State:  # pylint: disable=too-many-instance-attributes
 
     # --- records -------------------------------------------------------------------------
 
-    def deployment_record(self, deployment_id):
-        """GET /deployments/{id} (spec §8)."""
+    def past(self, as_of):
+        """Whether `as_of` asks for a day before the highest accepted one; `as_of` equal to
+        the highest day is the current state (D35)."""
+        return as_of is not None and as_of < self.highest
+
+    def deployment_record(self, deployment_id, as_of=None):
+        """GET /deployments/{id} (spec §8), at the end of day `as_of` when given (stage 3)."""
         row = self.deployments[deployment_id]
+        if self.past(as_of):
+            _, criticality, windows = latest(row["settings"], as_of)
+            scan = latest(row["scans"], as_of)
+            text, last_scan_day = (scan[1], scan[0]) if scan else ({}, None)
+        else:
+            criticality, windows = row["criticality"], row["windows"]
+            text, last_scan_day = row["scan_text"], row["last_scan_day"]
         return {"deployment_id": deployment_id, "team_id": row["team_id"],
-                "criticality": row["criticality"], "windows": sorted(row["windows"]),
-                "packages": [{"ecosystem": eco, "package": name, "version": text}
-                             for (eco, name), text in sorted(row["scan_text"].items())],
-                "last_scan_day": row["last_scan_day"]}
+                "criticality": criticality, "windows": sorted(windows),
+                "packages": [{"ecosystem": eco, "package": name, "version": version}
+                             for (eco, name), version in sorted(text.items())],
+                "last_scan_day": last_scan_day}
 
     def advisory_record(self, advisory_id):
         """GET /advisories/{id} (spec §7)."""
@@ -142,27 +200,61 @@ class State:  # pylint: disable=too-many-instance-attributes
                 "likelihood": row["likelihood"], "published_day": row["published_day"],
                 "exploited_day": row["exploited_day"]}
 
-    def exposure_record(self, key):
-        """One open exposure (spec §9)."""
+    def via(self, scan):
+        """The `via` lists of one scan, worked out once: a scan never changes, and neither
+        does what a release requires."""
+        if scan[3] is None:
+            scan[3] = tops(scan[2], self.requires)
+        return scan[3]
+
+    def exposure_record(self, key, as_of=None):
+        """One open exposure (spec §9) with `via` (stage 3); at the end of day `as_of` when
+        that is a past day."""
         deployment_id, advisory_id = key
-        exposure = self.exposures[key]
         advisory = self.advisories[advisory_id]
         ecosystem, name = advisory["package"]
-        running = self.deployments[deployment_id]["scan_text"][advisory["package"]]
+        scans = self.deployments[deployment_id]["scans"]
+        if self.past(as_of):
+            opened_day, due, _ = self.open_at(key, as_of)
+            scan, day = latest(scans, as_of), as_of
+        else:
+            exposure = self.exposures[key]
+            opened_day, due = exposure["opened_day"], exposure["fix_by"]
+            scan, day = scans[-1], self.highest
+        exploited_day = advisory["exploited_day"]
         return {"deployment_id": deployment_id, "advisory_id": advisory_id,
-                "ecosystem": ecosystem, "package": name, "version": running,
-                "opened_day": exposure["opened_day"], "fix_by": exposure["fix_by"],
-                "exploited": advisory["exploited_day"] is not None,
-                "overdue": self.highest > exposure["fix_by"]}
+                "ecosystem": ecosystem, "package": name,
+                "version": scan[1][advisory["package"]],
+                "opened_day": opened_day, "fix_by": due,
+                "exploited": exploited_day is not None and exploited_day <= day,
+                "overdue": day > due,
+                "via": self.via(scan)[advisory["package"]]}
 
-    def ordered_exposures(self, ecosystem):
-        """Build each filtered order once until an exposure opens or closes."""
-        if None not in self._order:
-            self._order[None] = sorted(self.exposures)
-        if ecosystem not in self._order:
-            self._order[ecosystem] = [key for key in self._order[None]
-                                      if self.exposures[key]["package"][0] == ecosystem]
-        return self._order[ecosystem]
+    def open_at(self, key, day):
+        """The interval [opened_day, fix_by, closed_day] of exposure `key` open at the end of
+        `day`, or None. Intervals never overlap and come in day order, so only the last one
+        opened by `day` can be open then; one opened and closed on the same day never is."""
+        for interval in reversed(self.intervals.get(key, ())):
+            if interval[0] <= day:
+                return interval if interval[2] is None or interval[2] > day else None
+        return None
+
+    def ordered_exposures(self, ecosystem, as_of=None):
+        """Build each filtered order once until an exposure opens or closes; a past day's
+        order is built once for good."""
+        if self.past(as_of):
+            cache = self._past.setdefault(as_of, {})
+            if None not in cache:
+                cache[None] = [key for key in self.ever if self.open_at(key, as_of)]
+            order_cache, every = cache, cache[None]
+        else:
+            if None not in self._order:
+                self._order[None] = sorted(self.exposures)
+            order_cache, every = self._order, self._order[None]
+        if ecosystem not in order_cache:
+            order_cache[ecosystem] = [key for key in every
+                                      if self.advisories[key[1]]["package"][0] == ecosystem]
+        return order_cache[ecosystem]
 
     @staticmethod
     def _visible_keys(order, start, deployment_ids):
@@ -177,17 +269,18 @@ class State:  # pylint: disable=too-many-instance-attributes
                 yield order[start]
                 start += 1
 
-    def exposure_page(self, deployment_ids, after, limit, ecosystem):
+    def exposure_page(self, deployment_ids, after, limit, ecosystem, as_of=None):  # pylint: disable=too-many-arguments,too-many-positional-arguments
         """A page of open exposures limited to `deployment_ids` (None: all), after the pair
-        `after` (None: from the start). Returns (records, has_more)."""
-        order = self.ordered_exposures(ecosystem)
+        `after` (None: from the start), at the end of day `as_of` (None: now). Returns
+        (records, has_more)."""
+        order = self.ordered_exposures(ecosystem, as_of)
         start = 0 if after is None else bisect.bisect_right(order, after)
         page, has_more = [], False
         for key in self._visible_keys(order, start, deployment_ids):
             if len(page) == limit:
                 has_more = True
                 break
-            page.append(self.exposure_record(key))
+            page.append(self.exposure_record(key, as_of))
         return page, has_more
 
     def accepted(self, day):
@@ -195,36 +288,60 @@ class State:  # pylint: disable=too-many-instance-attributes
         self.highest = day
         self._summary = None
 
-    def summary(self):
-        """GET /summary (spec §11), as of the highest accepted day."""
-        if self._summary is not None:
-            return self._summary.copy()
-        day = self.highest
-        overdue = exploited = risk = 0
-        for (deployment_id, advisory_id), exposure in self.exposures.items():
-            advisory = self.advisories[advisory_id]
-            overdue += day > exposure["fix_by"]
-            exploited += advisory["exploited_day"] is not None
-            risk += weight(self.deployments[deployment_id]["criticality"], advisory["severity"],
-                           advisory["exploited_day"], day, exposure["fix_by"])
-        self._summary = {"day": day, "open_exposures": len(self.exposures), "overdue": overdue,
-                         "exploited_open": exploited, "risk": risk}
+    def summary(self, as_of=None):
+        """GET /summary (spec §11), as of the highest accepted day or, in stage 3, at the end
+        of day `as_of`, with the criticality in force that day."""
+        if self.past(as_of):
+            cache = self._past.setdefault(as_of, {})
+            if "summary" not in cache:
+                day = as_of
+                rows = []
+                for key in self.ordered_exposures(None, day):
+                    criticality = latest(self.deployments[key[0]]["settings"], day)[1]
+                    rows.append((criticality, self.advisories[key[1]],
+                                 self.open_at(key, day)[1]))
+                cache["summary"] = self._tally(day, rows)
+            return cache["summary"].copy()
+        if self._summary is None:
+            self._summary = self._tally(self.highest, [
+                (self.deployments[deployment_id]["criticality"], self.advisories[advisory_id],
+                 exposure["fix_by"])
+                for (deployment_id, advisory_id), exposure in self.exposures.items()])
         return self._summary.copy()
+
+    @staticmethod
+    def _tally(day, rows):
+        """The summary of open exposures `rows`, (criticality, advisory, fix_by), on `day`."""
+        overdue = exploited = risk = 0
+        for criticality, advisory, due in rows:
+            flagged = advisory["exploited_day"]
+            overdue += day > due
+            exploited += flagged is not None and flagged <= day
+            risk += weight(criticality, advisory["severity"], flagged, day, due)
+        return {"day": day, "open_exposures": len(rows), "overdue": overdue,
+                "exploited_open": exploited, "risk": risk}
 
     # --- exposures (spec §1 rule 2, §9) --------------------------------------------------
 
     def _open(self, deployment_id, advisory_id, day):
         advisory = self.advisories[advisory_id]
-        self.exposures[(deployment_id, advisory_id)] = {
+        key = (deployment_id, advisory_id)
+        due = fix_by(day, advisory["severity"])
+        self.exposures[key] = {
             "deployment_id": deployment_id, "advisory_id": advisory_id,
-            "package": advisory["package"], "opened_day": day,
-            "fix_by": fix_by(day, advisory["severity"])}
+            "package": advisory["package"], "opened_day": day, "fix_by": due}
         self.held[deployment_id].add(advisory_id)
+        if key not in self.intervals:
+            self.intervals[key] = []
+            bisect.insort(self.ever, key)
+        self.intervals[key].append([day, due, None])
         self._order.clear()
 
-    def _close(self, deployment_id, advisory_id):
-        del self.exposures[(deployment_id, advisory_id)]
+    def _close(self, deployment_id, advisory_id, day):
+        key = (deployment_id, advisory_id)
+        del self.exposures[key]
         self.held[deployment_id].discard(advisory_id)
+        self.intervals[key][-1][2] = day
         self._order.clear()
 
     def _holding(self, deployment_id):
@@ -242,7 +359,7 @@ class State:  # pylint: disable=too-many-instance-attributes
         holding = self._holding(deployment_id)
         current = self.held[deployment_id]
         for advisory_id in sorted(current - holding):
-            self._close(deployment_id, advisory_id)
+            self._close(deployment_id, advisory_id, day)
         for advisory_id in sorted(holding - current):
             self._open(deployment_id, advisory_id, day)
 
@@ -260,8 +377,15 @@ class State:  # pylint: disable=too-many-instance-attributes
         self.released[package, parsed] = body["version"]
         bisect.insort(self.releases.setdefault(package, []), parsed)
         self._view_releases.pop(package, None)
+        needs = v.requires(package[0], package[1], body.get("requires", []))
+        self.requires[package, parsed] = needs
+        self._view_requires[package] = {**self._view_requires.get(package, {}), parsed: needs}
         return 201, {"release": {"ecosystem": package[0], "package": package[1],
-                                 "version": body["version"], "day": body["day"]}}
+                                 "version": body["version"], "day": body["day"],
+                                 "requires": [{"package": r["package"],
+                                               "range": {"introduced": r["range"]["introduced"],
+                                                         "fixed": r["range"]["fixed"]}}
+                                              for r in body.get("requires", [])]}}
 
     def yank(self, body):
         """Remove a target from future plans while keeping its release for scans."""
@@ -342,6 +466,7 @@ class State:  # pylint: disable=too-many-instance-attributes
         deployment["packages"] = running
         deployment["scan_text"] = text
         deployment["last_scan_day"] = body["day"]
+        deployment["scans"].append([body["day"], text, running, None])
         self._view_deployments.pop(deployment_id, None)
         self._refresh(deployment_id, body["day"])
         return 200, {"deployment": self.deployment_record(deployment_id)}
@@ -355,6 +480,8 @@ class State:  # pylint: disable=too-many-instance-attributes
             deployment["criticality"] = body["criticality"]
         if "windows" in body:
             deployment["windows"] = frozenset(body["windows"])
+        deployment["settings"].append((body["day"], deployment["criticality"],
+                                       deployment["windows"]))
         self._view_deployments.pop(deployment_id, None)
         return 200, {"deployment": self.deployment_record(deployment_id)}
 
@@ -387,7 +514,7 @@ class State:  # pylint: disable=too-many-instance-attributes
                 target = v.version(package[0], upgrade["version"])
                 chosen.append((upgrade["deployment_id"], package, target))
         else:
-            chosen = planner.make_plan(day, slots, *self.planner_inputs(day))
+            chosen = planner.make_plan(day, slots, *self.planner_inputs(day))  # D36: 7 arguments
         self.check_rule_3(day, slots, chosen)
         upgrades = [{"deployment_id": d, "ecosystem": p[0], "package": p[1],
                      "version": self.released[p, ver]} for d, p, ver in chosen]
@@ -426,7 +553,10 @@ class State:  # pylint: disable=too-many-instance-attributes
                 view = [ver for ver in versions if (package, ver) not in self.yanked]
                 self._view_releases[package] = view
             releases[package] = view
-        return deployments, advisories, list(self.exposures.values()), releases
+        # D36: what every release requires, yanked ones included. Each package's dict is
+        # replaced, never changed, when the package gains a release.
+        requires = dict(self._view_requires)
+        return deployments, advisories, list(self.exposures.values()), releases, requires
 
     def check_rule_3(self, day, slots, chosen):
         """Refuse to publish a plan that breaks rule 3 of spec §1 (a planner defect)."""
@@ -454,3 +584,19 @@ class State:  # pylint: disable=too-many-instance-attributes
                 shared.add((package, target))
         if plain + len(shared) > slots:
             raise RuntimeError("planner exceeded its slot budget")
+        self._check_requirements(chosen)
+
+    def _check_requirements(self, chosen):
+        """Rule 3 in stage 3 (L420-L422): with a deployment's upgrades carried out together,
+        every requirement of an upgraded package, and every requirement on one, holds."""
+        moves = {}
+        for deployment_id, package, target in chosen:
+            moves.setdefault(deployment_id, {})[package] = target
+        for deployment_id, moved in moves.items():
+            running = {**self.deployments[deployment_id]["packages"], **moved}
+            for package, ver in running.items():
+                for dep, wanted in self.requires.get((package, ver), ()):
+                    if (package in moved or dep in moved) and \
+                            (dep not in running or not v.inside(running[dep], (wanted,))):
+                        raise RuntimeError(f"planner breaks {deployment_id}: {package} "
+                                           f"requires {dep} in {wanted}")

@@ -86,7 +86,7 @@ def test_concurrent_duplicates_take_effect_once(proc):  # L025 L177
     with ThreadPoolExecutor(50) as pool:
         answers = list(pool.map(lambda _: proc.call("POST", "/releases", FEED, body, "same"),
                                 range(50)))
-    assert answers == [(201, {"release": {"ecosystem": "plain", **body}})] * 50
+    assert answers == [(201, {"release": {"ecosystem": "plain", **body, "requires": []}})] * 50
 
 
 def test_fifty_in_flight(proc):  # L025

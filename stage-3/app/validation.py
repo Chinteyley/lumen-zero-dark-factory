@@ -120,6 +120,29 @@ def ranges(ecosystem, value):
     return parsed
 
 
+MAX_REQUIRES = 10                   # stage 3: "a list of up to 10 requirements"
+
+
+def requires(ecosystem, own, value):
+    """A release's `requires` (stage 3, decision D30): a list of at most 10 entries
+    `{"package", "range"}`, each naming a package of the release's ecosystem other than its
+    own, at most once, with one range per D3. Returns ((dep package key, (introduced,
+    fixed)), ...) in request order."""
+    if not isinstance(value, list) or len(value) > MAX_REQUIRES:
+        raise Invalid(f"requires must be a list of at most {MAX_REQUIRES} requirements")
+    parsed, named = [], set()
+    for entry in value:
+        obj(entry, ("package", "range"))
+        name = package(entry["package"])
+        if name == own:
+            raise Invalid("a release cannot require its own package")
+        if name in named:
+            raise Invalid(f"requires names {name} twice")
+        named.add(name)
+        parsed.append(((ecosystem, name), ranges(ecosystem, [entry["range"]])[0]))
+    return tuple(parsed)
+
+
 def inside(parsed_version, parsed_ranges):
     """Whether a version lies inside any of the ranges (spec §3)."""
     for introduced, fixed in parsed_ranges:

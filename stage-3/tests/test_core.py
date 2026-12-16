@@ -231,7 +231,8 @@ def test_token_refusals(c):  # L080 L081
 
 def test_releases(c):  # L090 L092
     assert c.release("1.0.0", day=2) == (201, {"release": {"ecosystem": "plain", "package": "libz",
-                                                          "version": "1.0.0", "day": 2}})
+                                                          "version": "1.0.0", "day": 2,
+                                                          "requires": []}})
     assert code(c.release("1.0.0", day=2)[1]) == "already_released"
 
 
@@ -290,7 +291,7 @@ def test_exposure_lifecycle(c):  # L002 L109 L131-L138
     rows = c.exposures()
     assert rows == [{"deployment_id": "d1", "advisory_id": "A1", "ecosystem": "plain",
                      "package": "libz", "version": "1.0.0", "opened_day": 2, "fix_by": 9, "exploited": False,
-                     "overdue": False}]
+                     "overdue": False, "via": ["libz"]}]
     c.scan("d1", day=5, libz="1.1.0")              # still inside: the same exposure (D4)
     assert c.exposures()[0]["version"] == "1.1.0"
     assert c.exposures()[0]["opened_day"] == 2
@@ -405,7 +406,7 @@ def test_retries(c):  # L170-L175
     body = {"package": "libz", "version": "1.0.0", "day": 0}
     assert c.post("/releases", FEED, body, key="r1")[0] == 201
     assert c.post("/releases", FEED, dict(reversed(list(body.items()))), key="r1") == \
-        (201, {"release": {"ecosystem": "plain", **body}})                    # same parsed body (D7)
+        (201, {"release": {"ecosystem": "plain", **body, "requires": []}})    # same parsed body (D7)
     assert code(c.post("/releases", FEED, {**body, "version": "1.1.0"}, key="r1")[1]) == \
         "idempotency_key_reuse"
     assert code(c.post("/advisories/A1/exploited", FEED, {"day": 0}, key="r1")[1]) in (
@@ -568,7 +569,7 @@ def test_distinct_packages_and_filtered_paging(c):
 def test_aliases_keep_record_spelling(c, eco, released, alias, target, bound):
     package = {"ecosystem": eco, "package": "libz"}
     first = {**package, "version": released, "day": 0}
-    assert c.post("/releases", FEED, first) == (201, {"release": first})
+    assert c.post("/releases", FEED, first) == (201, {"release": {**first, "requires": []}})
     assert code(c.post("/releases", FEED, {**first, "version": alias})[1]) == "already_released"
     assert c.post("/releases", FEED, {**first, "version": target})[0] == 201
     assert c.advise(ecosystem=eco, ranges=[{"introduced": released, "fixed": alias}])[0] == 422
@@ -635,7 +636,7 @@ def test_shared_slot_and_history_across_transfer(c, tmp_path, monkeypatch):
         assert c.post(f"/deployments/{d}/scans", SCANNER, {"day": 0, "packages": [
             {"ecosystem": "heron", "package": "libz", "version": "1"}]})[0] == 200
 
-    def choose(day, slots, deployments, advisories, exposures, releases):
+    def choose(day, slots, deployments, advisories, exposures, releases, requires):  # pylint: disable=too-many-arguments,too-many-positional-arguments,unused-argument
         assert slots == 1 and day == 0 and len(exposures) == 3
         assert advisories["A1"]["package"] == package
         return [(d, package, releases[package][1]) for d in sorted(deployments)]
@@ -657,7 +658,7 @@ def test_shared_slot_and_history_across_transfer(c, tmp_path, monkeypatch):
     assert other.post("/yanks", FEED, yank, key="y")[0] == 200
     state = other.service.book.state
     for day in range(6):
-        deployments, _, _, targets = state.planner_inputs(day)
+        deployments, _, _, targets, _ = state.planner_inputs(day)
         assert deployments["d3"]["frozen"] == (day in (0, 1, 2, 4))
         assert [state.released[package, k] for k in targets[package]] == ["1.0", "3.0"]
     with pytest.raises(RuntimeError, match="frozen"):
@@ -722,7 +723,7 @@ def test_stage_1_import_keeps_old_replies_and_extends_the_quarter(c):
         assert code(c.post("/tokens", OPS, {"role": "feed", "token": FEED, "day": 7})[1]) == "token_taken"
         assert c.post("/yanks", "new-feed", {**target, "day": 7}, key="new-yank")[0] == 200
         _, document = c.call("GET", "/_test/export")
-        assert document["version"] == 2
+        assert document["version"] == 3
     assert c.plan(14)[1]["plan"]["upgrades"] == []
     assert c.exposures()[0]["overdue"] is True
 
