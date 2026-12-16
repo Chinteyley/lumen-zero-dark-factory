@@ -48,14 +48,18 @@ def trial(quarter, policy, diagnose=False):
             return world_1.World.step(self)
 
     matches = {}
-    model_loss.planner = policy
     model = model_loss.Model("improved")
     world = Trial(quarter, model)
     stats = collections.Counter()
     base = {row["package"] for row in quarter["days"][0]["releases"]}
     while not world.finished():
         day = world.day
-        world.step()
+        original = model_loss.planner
+        try:
+            model_loss.planner = policy
+            world.step()
+        finally:
+            model_loss.planner = original
         if diagnose:
             for (d, a), opened in world.began.items():
                 adv = world.advisories[a]
@@ -88,10 +92,18 @@ def main():
     sys.path.insert(0, args.sim)
     import world_3
 
-    ref = load_reference(args.ref)
-    policies = [("reference", ref), ("candidate", planner)]
-    if args.only:
-        policies = [(name, p) for name, p in policies if name == args.only]
+    policies = []
+    if args.only != "candidate":
+        policies.append(("reference", load_reference(args.ref)))
+    if args.only != "reference":
+        policies.append(("candidate", planner))
+
+    def change(values):
+        if len(values) == 1 or not values[0]:
+            return ""
+        return f"{100*(values[1]/values[0]-1):+.2f}%"
+
+    print("profile seed", *(p[0] for p in policies), "change last-policy-peak")
     for profile in args.profiles.split(","):
         sizes = world_3.largest(profile) if args.largest else {}
         results = []
@@ -105,10 +117,10 @@ def main():
                     print(profile, seed, name,
                           {k: round(v*100/loss, 1) for k, v in stats.items()}, flush=True)
             results.append(losses)
-            print(profile, seed, *losses, f"{100*(losses[-1]/losses[0]-1):+.2f}%",
+            print(profile, seed, *losses, change(losses),
                   f"{slowest*1000:.1f}ms", flush=True)
         means = [statistics.mean(column) for column in zip(*results)]
-        print(profile, "mean", *means, f"{100*(means[-1]/means[0]-1):+.2f}%", flush=True)
+        print(profile, "mean", *means, change(means), flush=True)
 
 
 if __name__ == "__main__":
