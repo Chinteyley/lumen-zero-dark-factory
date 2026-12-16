@@ -16,9 +16,15 @@ from helpers import FEED, OPS, Client  # noqa: E402  pylint: disable=wrong-impor
 def from_scratch(state, day=0):
     """The planner inputs built directly from the state, as before caching."""
     deployments = {d: {"criticality": row["criticality"], "windows": row["windows"],
-                       "packages": dict(row["packages"]),
+                       "packages": dict(row["packages"]), "team_id": row["team_id"],
+                       "last_scan_day": max((s.day for _, s in row["scans"]), default=None),
+                       "recent_attempts": {},
                        "frozen": any(a <= day <= b for a, b in row["freezes"])}
                    for d, row in state.deployments.items()}
+    for past, moves in sorted(state.plan_sources.items()):
+        if 0 < day - past <= 2:
+            for dep, package, version in moves:
+                deployments[dep]["recent_attempts"][package] = (past, version)
     from app.state import fix_by
     advisories = {a: {"package": row["package"], "ranges": list(row["parsed"]),
                       "severity": row["severity"], "likelihood": row["likelihood"],
@@ -104,3 +110,85 @@ def test_views_after_restart_and_import(c, tmp_path):
     other = Client(tmp_path / "other")
     assert other.call("POST", "/_test/import", body=document)[0] == 204
     assert normalised(other.service.book.state.planner_inputs(0)) == before
+
+
+def test_d50_live_and_forced_plan_sources_survive_corrections(c, tmp_path, monkeypatch):
+    """A retry is measured against what the planner knew before each move (D50)."""
+    from app import planner
+    from app.versions import key
+
+    lib = ("plain", "libz")
+    other = ("heron", "libz")
+    first, second, target = [key("plain", v) for v in ("1.0.0", "1.1.0", "1.2.0")]
+    old = key("heron", "0!2.0")
+    for version in ("2.0", "3.0"):
+        assert c.post("/releases", FEED, {"day": 0, "ecosystem": "heron",
+                                          "package": "libz", "version": version})[0] == 201
+
+    observed = {}
+
+    def choose(day, slots, deployments, advisories, exposures, releases, requires):
+        observed[day] = deployments
+        moves = [("d3", lib, target)]
+        if day == 10:
+            moves.append(("d3", other, key("heron", "3.0")))
+        return moves
+
+    from helpers import SCANNER
+    monkeypatch.setattr(planner, "make_plan", choose)
+    assert c.post("/deployments/d3/scans", SCANNER, {"day": 8, "packages": [
+        {"package": "libz", "version": "1.0.0"},
+        {"package": "libz", "ecosystem": "heron", "version": "0!2.0"}]})[0] == 200
+    assert c.plan(10, 2)[0] == 201
+    assert observed[10]["d2"]["team_id"] == "t2"
+    assert observed[10]["d2"]["last_scan_day"] is None
+    assert all(view["recent_attempts"] == {} for view in observed[10].values())
+    assert observed[10]["d3"]["last_scan_day"] == 8
+    # This late scan changes the historical version on day 10, after the first plan.
+    assert c.scan("d3", day=9, libz="1.2.0")[0] == 200
+    assert c.scan("d3", day=11, libz="1.1.0")[0] == 200
+    assert c.plan(11, 1)[0] == 201
+    assert c.scan("d3", day=11, libz="1.2.0")[0] == 200
+    assert c.scan("d3", day=10, libz="1.0.0")[0] == 200
+    assert observed[11]["d3"]["recent_attempts"] == {lib: (10, first), other: (10, old)}
+    assert observed[11]["d3"]["packages"] == {lib: second}
+    assert observed[10]["d3"]["packages"] == {lib: first, other: old}
+
+    def verify(client):
+        state = client.service.book.state
+        view = state.planner_inputs(12)[0]["d3"]
+        assert view["last_scan_day"] == 11 and view["packages"] == {lib: target}
+        assert view["recent_attempts"] == {lib: (11, second), other: (10, old)}
+        assert state.planner_inputs(13)[0]["d3"]["recent_attempts"] == {lib: (11, second)}
+        assert state.planner_inputs(14)[0]["d3"]["recent_attempts"] == {}
+        assert view["recent_attempts"] == {lib: (11, second), other: (10, old)}
+        assert state.planner_inputs(12)[0]["d1"]["recent_attempts"] == {}
+
+    def unexpected_replan(*args):
+        pytest.fail("forced replay invoked the planner")
+
+    verify(c)
+    monkeypatch.setattr(planner, "make_plan", unexpected_replan)
+    c.restart()
+    verify(c)
+    document = c.call("GET", "/_test/export")[1]
+    restored = Client(tmp_path / "restored")
+    assert restored.call("POST", "/_test/import", body=document)[0] == 204
+    verify(restored)
+    restored.restart()
+    verify(restored)
+
+
+def test_d50_late_scan_changes_last_scan_but_not_plan_reference(c):
+    assert c.scan("d3", day=0, libz="1.0.0")[0] == 200
+    assert c.plan(day=4)[1]["plan"]["upgrades"]
+    state = c.service.book.state
+    original = state.planner_inputs(5)[0]["d3"]
+    assert original["last_scan_day"] == 0
+    assert c.scan("d3", day=3, libz="1.1.0")[0] == 200
+    corrected = state.planner_inputs(5)[0]["d3"]
+    assert corrected["last_scan_day"] == 3
+    assert corrected["packages"] == {("plain", "libz"): (1, 1, 0)}
+    assert corrected["recent_attempts"] == {("plain", "libz"): (4, (1, 0, 0))}
+    assert original["last_scan_day"] == 0
+    assert original["packages"] == {("plain", "libz"): (1, 0, 0)}
