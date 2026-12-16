@@ -287,6 +287,14 @@ def test_as_of_zero_and_highest_ok(w, storied, path):                    # L430,
     ok(w.ops.get(path, params={"as_of": "12"}))
 
 
+@pytest.mark.parametrize("path", PATHS)
+def test_leading_zeros_as_of(w, storied, path):                          # D39, D14
+    for padded, plain in (("009", "9"), ("00", "0"), ("012", "12")):
+        assert ok(w.ops.get(path, params={"as_of": padded})) == \
+            ok(w.ops.get(path, params={"as_of": plain})), padded
+    err(w.ops.get(path, params={"as_of": "013"}), 422, "validation_failed")
+
+
 def test_refused_higher_day_does_not_raise_limit(w, storied):            # L430, L033
     err(w.release("libz", "1.0.0", 15), 409, "already_released")
     err(w.ops.get("/summary", params={"as_of": 13}), 422, "validation_failed")
