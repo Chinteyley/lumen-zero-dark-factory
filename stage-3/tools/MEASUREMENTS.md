@@ -76,6 +76,27 @@ and advisory counts adjusted for the extra waves. The run at `c6ac06a` checked
 | Shared | 351 | 1588426664 | 306186418 | −80.72% | 168.2 ms |
 | Staggered | 351 | 1626209343 | 304057555 | −81.30% | 91.1 ms |
 
+## HTTP integration
+
+The combined tree `4e164bcb7e463e3c6a76dd38f357b4c8d803a13d` comes from
+`git merge-tree --write-tree a59ec28 e477072`. The planner and the service
+ran together over loopback HTTP, with a separate temporary state directory
+for each policy. These short checks use 12 deployments, 18 base packages,
+20 base advisories, two teams and ten days. All six `world_3.audit` calls
+passed, including the sampled historical reads.
+
+```sh
+for p in standard shared staggered; do
+    python tools/measure_loss.py --local --profile "$p" --seeds 521 --size smoke
+done
+```
+
+| Profile | Seed | Starting loss | Default loss | Change | Longest request |
+|---|---:|---:|---:|---:|---:|
+| Standard | 521 | 43107 | 37970 | −11.9% | 1 ms |
+| Shared | 521 | 60928 | 42743 | −29.8% | 1 ms |
+| Staggered | 521 | 47516 | 42975 | −9.6% | 5 ms |
+
 ## Planner latency
 
 ```console
