@@ -235,7 +235,8 @@ def test_bad_version_grammar_is_422(w, version):                      # L035, L0
                                      "10.20.30", "0.0.1", "100000000.0.0"])
 def test_good_versions_accepted(w, version):                          # L035
     body = ok(w.release("libz", version), 201)
-    assert body == {"release": {"ecosystem": "plain", "package": "libz", "version": version, "day": 0}}
+    assert body == {"release": {"ecosystem": "plain", "package": "libz", "version": version, "day": 0,
+                                "requires": []}}  # S3: L407
 
 
 def test_numeric_version_order(w):                                    # L036, L039

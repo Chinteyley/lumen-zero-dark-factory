@@ -67,7 +67,7 @@ def test_good_versions_accepted_everywhere(w, eco):                 # L211, L220
     for i, v in enumerate(GOOD[eco]):
         pkg = f"p{i}"
         assert ok(w.release(pkg, v, eco=eco), 201) == {
-            "release": {"ecosystem": eco, "package": pkg, "version": v, "day": 0}}
+            "release": {"ecosystem": eco, "package": pkg, "version": v, "day": 0, "requires": []}}  # S3: L407
         rng = [{"introduced": v, "fixed": None}]
         body = ok(w.advise(f"A{i}", package=pkg, ranges=rng, eco=eco), 201)["advisory"]
         assert body["ranges"] == rng and body["ecosystem"] == eco

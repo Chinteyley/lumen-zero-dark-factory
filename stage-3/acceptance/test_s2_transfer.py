@@ -131,7 +131,8 @@ def test_stage2_import_durable_across_restart(w, needs_restart):    # L186, L283
 # --- a stage-1 export into stage 2 ----------------------------------------------------------
 
 def plainify(obj):
-    """Stage-1 records as stage 2 shows them: `ecosystem: plain` beside every package."""
+    """Stage-1 records as stage 3 shows them: `ecosystem: plain` beside every package, and
+    (stage 3, L411/L451) `via` naming the exposure's own package, as nothing requires."""
     if isinstance(obj, list):
         return [plainify(x) for x in obj]
     if isinstance(obj, dict):
@@ -140,6 +141,8 @@ def plainify(obj):
             if k == "package" and "ecosystem" not in obj and isinstance(v, str):
                 out["ecosystem"] = "plain"
             out[k] = plainify(v)
+        if "advisory_id" in obj and "opened_day" in obj and "via" not in obj:
+            out["via"] = [obj["package"]]
         return out
     return obj
 

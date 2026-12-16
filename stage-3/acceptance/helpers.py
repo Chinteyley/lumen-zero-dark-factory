@@ -1,6 +1,6 @@
-"""Shared helpers for the Stage 2 acceptance suite (black-box, plain HTTP).
+"""Shared helpers for the Stage 3 acceptance suite (black-box, plain HTTP).
 
-Written from stage-2/LEDGER.md and stage-2/DECISIONS.md only. The service is reached at
+Written from stage-3/LEDGER.md and stage-3/DECISIONS.md only. The service is reached at
 BASE_URL (default http://127.0.0.1:8080).
 """
 from __future__ import annotations
@@ -134,10 +134,12 @@ class World:
             c.close()
 
     # actions -----------------------------------------------------------------
-    def release(self, package, version, day=0, eco=None, **kw):
+    def release(self, package, version, day=0, eco=None, requires=None, **kw):
         body = {"package": package, "version": version, "day": day}
         if eco is not None:
             body["ecosystem"] = eco
+        if requires is not None:
+            body["requires"] = requires
         return self.feed.post("/releases", body, **kw)
 
     def advise(self, advisory_id, package="libz", ranges=None, severity=50, day=0,
@@ -175,11 +177,13 @@ class World:
     def plan(self, day, slots, **kw):
         return self.ops.post("/plans", {"day": day, "slots": slots}, **kw)
 
-    def deployment(self, deployment_id, caller=None):
-        return ok((caller or self.ops).get(f"/deployments/{deployment_id}"))["deployment"]
+    def deployment(self, deployment_id, caller=None, as_of=None):
+        params = None if as_of is None else {"as_of": as_of}
+        return ok((caller or self.ops).get(f"/deployments/{deployment_id}",
+                                           params=params))["deployment"]
 
-    def summary(self):
-        return ok(self.ops.get("/summary"))
+    def summary(self, as_of=None):
+        return ok(self.ops.get("/summary", params=None if as_of is None else {"as_of": as_of}))
 
     def exposures(self, caller=None, **params):
         """Every open exposure visible to `caller`, following `after` pages."""
@@ -202,6 +206,11 @@ class World:
     def ok_release(self, package, *versions, day=0, eco=None):
         for v in versions:
             ok(self.release(package, v, day, eco=eco), 201)
+
+
+def req(package, introduced=None, fixed=None):
+    """One requirement entry of a release's `requires` (L401)."""
+    return {"package": package, "range": {"introduced": introduced, "fixed": fixed}}
 
 
 def pkg_entry(p, v):
