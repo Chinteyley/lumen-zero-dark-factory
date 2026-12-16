@@ -1,7 +1,7 @@
 # Stage 3 acceptance — ledger coverage
 
 Black-box tests written from `stage-3/LEDGER.md` (L400-L477) and `stage-3/DECISIONS.md`
-(D30-D39), not from the sample checks or the code. The stage-1 and stage-2 suites are carried
+(D30-D41), not from the sample checks or the code. The stage-1 and stage-2 suites are carried
 forward (their coverage tables follow the Stage 3 table) with two stage-3 changes to their
 expectations, each marked `# S3:` in the code: every release record carries `"requires": []`
 (L407) and every exposure row `"via": [<its package>]` (L411; with no requirements every package
@@ -96,6 +96,8 @@ stage-3/acceptance/run.sh <repo-root> test_s3_world3.py`.
 | D37 starting walk restarts after each addition; set tie-break | S3P [starting] tests (scenarios where every reading agrees). Justification for the rest: the two walk readings differ in 22 of 63,000 random instances (`tools/planner_fuzz_s3.py`, which checks D37's restart reading at 0 mismatches) — an over-HTTP pin would need a hand-built instance and the policy is only the L476 baseline |
 | D38 import floor = highest accepted day | S3T::test_stage2_refused_higher_day_does_not_raise_floor, ::test_stage1_refused_higher_day_does_not_raise_floor, floor tests |
 | D39 as_of leading zeros | S3A::test_leading_zeros_as_of |
+| D40 one write per response, TCP_NODELAY | S3W world_3 quarters in containers (run.sh `--cpus 2 --memory 3g`, httpx keep-alive; each about 30 s, previously not finishing), and `tools/scan_burst_s3.py` for concurrent scans |
+| D41 S3-E shared-target extension | S3P, S3R and S3W plan checks on every plan; `tools/planner_fuzz_s3.py` (rules 3 and 4 by enumeration, counting the extension's moves) and `tools/planner_extend_s3.py` (300-deployment timing) |
 
 # Stage 1 and 2 lines (carried; tests unchanged but for the `# S3:` record fields)
 
