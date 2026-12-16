@@ -247,6 +247,43 @@ def test_stage1_import_sets_floor(w):                                    # L450,
     assert w.summary(as_of=5)["day"] == 5
 
 
+def refused_higher_day(world):
+    """Highest accepted day 4, then a refused request stored with day 9 (D38)."""
+    ok(world.release("libz", "1.0.0", 0), 201)
+    ok(world.scan("d3", 4, {"libz": "1.0.0"}))
+    err(world.release("libz", "1.0.0", 9), 409, "already_released")
+
+
+def check_floor_4(w):
+    for path in ("/exposures", "/summary", "/deployments/d3"):
+        err(w.ops.get(path, params={"as_of": 3}), 422, "validation_failed")
+        ok(w.ops.get(path, params={"as_of": 4}))
+        for day in (5, 9):
+            err(w.ops.get(path, params={"as_of": day}), 422, "validation_failed")
+    assert w.summary(as_of=4)["day"] == 4
+    ok(w.release("x", "1.0.0", 6), 201)
+    assert w.summary(as_of=5)["day"] == 5
+
+
+@needs_stage2
+def test_stage2_refused_higher_day_does_not_raise_floor(w, s2):          # D38, D34
+    refused_higher_day(s2)
+    assert import_(content=export(STAGE2_URL).content).status_code == 204
+    check_floor_4(w)
+
+
+@needs_stage1
+def test_stage1_refused_higher_day_does_not_raise_floor(w):              # D38, D34
+    s1 = h.World(base_url=STAGE1_URL)
+    try:
+        refused_higher_day(s1)
+        raw = export(STAGE1_URL)
+    finally:
+        s1.close()
+    assert import_(content=raw.content).status_code == 204
+    check_floor_4(w)
+
+
 # --- a stage-3 export: history and requirements (L455) --------------------------------------
 
 def test_stage3_round_trip_answers_every_as_of(w):                       # L455, D34
