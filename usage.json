@@ -1,0 +1,24 @@
+{
+  "workspace": "/Users/Shared/dark-factory",
+  "sessions": 16,
+  "models": {
+    "claude-opus-5-5": {
+      "input": 4044,
+      "cache_write": 21458129,
+      "cache_read": 300610997,
+      "output": 1320706,
+      "first": "2026-12-15T10:10:18.488Z",
+      "last": "2026-12-16T19:40:58.687Z",
+      "sessions": 11
+    },
+    "gpt-6.3-astra": {
+      "input": 1499289,
+      "cache_write": 0,
+      "cache_read": 132434353,
+      "output": 223334,
+      "first": "2026-12-16T05:27:23.620Z",
+      "last": "2026-12-16T19:24:42.671Z",
+      "sessions": 5
+    }
+  }
+}
